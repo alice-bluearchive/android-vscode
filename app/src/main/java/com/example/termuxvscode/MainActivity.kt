@@ -1,0 +1,261 @@
+package com.example.termuxvscode
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.textfield.TextInputEditText
+import java.io.File
+import java.net.Socket
+import kotlin.concurrent.thread
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var tvStatus: TextView
+    private lateinit var tvIpAddress: TextView
+    private lateinit var tvLog: TextView
+    private lateinit var etPassword: TextInputEditText
+    private lateinit var etWorkspace: TextInputEditText
+    private lateinit var btnOpen: MaterialButton
+    private lateinit var btnRestart: MaterialButton
+    private lateinit var btnReset: MaterialButton
+    private lateinit var btnLangStore: MaterialButton
+
+    private var localIp = ""
+    private lateinit var prefs: android.content.SharedPreferences
+
+    // 文件选择器回调
+    private val openFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            showLanguageNameDialog(uri)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        tvStatus = findViewById(R.id.tvStatus)
+        tvIpAddress = findViewById(R.id.tvIpAddress)
+        tvLog = findViewById(R.id.tvLog)
+        etPassword = findViewById(R.id.etPassword)
+        etWorkspace = findViewById(R.id.etWorkspace)
+        btnOpen = findViewById(R.id.btnOpen)
+        btnRestart = findViewById(R.id.btnRestart)
+        btnReset = findViewById(R.id.btnReset)
+        btnLangStore = findViewById(R.id.btnLangStore)
+
+        prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
+        etPassword.setText(prefs.getString("pwd", "admin123"))
+        etWorkspace.setText(prefs.getString("ws", "/storage/emulated/0/Code"))
+
+        tvIpAddress.setOnClickListener {
+            if (localIp.isNotEmpty()) {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("IP", "http://$localIp:8080"))
+                Toast.makeText(this, "链接已复制，密码是 ${etPassword.text}", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        btnOpen.setOnClickListener {
+            if (!btnOpen.isEnabled) return@setOnClickListener
+            btnOpen.isEnabled = false
+            thread {
+                var isAlive = false
+                try {
+                    val socket = Socket("127.0.0.1", 8080)
+                    socket.close()
+                    isAlive = true
+                } catch (_: Exception) {}
+
+                runOnUiThread {
+                    btnOpen.isEnabled = true
+                    if (isAlive) {
+                        openBrowser()
+                    } else {
+                        Toast.makeText(this, "检测到服务已停止，正在重启...", Toast.LENGTH_SHORT).show()
+                        tvLog.append("\n[警告] 服务已断开，正在重启...\n")
+                        restartService()
+                    }
+                }
+            }
+        }
+
+        btnRestart.setOnClickListener { restartService() }
+
+        btnReset.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("重置环境")
+                .setMessage("将删除所有已解压的 code-server 和环境依赖，下次启动会重新初始化。确定吗？")
+                .setPositiveButton("确定") { _, _ ->
+                    ServerManager.stop()
+                    stopService(Intent(this, ServerService::class.java))
+                    File(filesDir, "code-server").deleteRecursively()
+                    Toast.makeText(this, "环境已重置", Toast.LENGTH_SHORT).show()
+                    tvStatus.text = "等待启动"
+                    tvStatus.setTextColor(0xFFFF9800.toInt())
+                    tvLog.text = "环境已重置...\n"
+                    btnOpen.isEnabled = false
+                    btnRestart.isEnabled = true
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
+
+        btnLangStore.setOnClickListener {
+            openFileLauncher.launch(arrayOf("*/*"))
+        }
+
+        if (ServerManager.isRunning) updateUiRunning()
+        else if (!ServerManager.isStarting) checkPermissionsAndStart()
+    }
+
+    private fun showLanguageNameDialog(uri: Uri) {
+        val input = TextInputEditText(this)
+        input.hint = "例如: python, go"
+        
+        val container = android.widget.FrameLayout(this)
+        val params = android.widget.FrameLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        params.setMargins(60, 20, 60, 20)
+        input.layoutParams = params
+        container.addView(input)
+
+        AlertDialog.Builder(this)
+            .setTitle("输入语言目录名")
+            .setMessage("请为这个语言包起个简短的英文名 (将作为解压目录名):")
+            .setView(container)
+            .setPositiveButton("安装") { _, _ ->
+                val langName = input.text.toString().trim().lowercase()
+                if (langName.isNotBlank()) {
+                    tvLog.text = "准备安装 $langName...\n"
+                    LanguageInstaller.installFromUri(
+                        context = this,
+                        uri = uri,
+                        langName = langName,
+                        onLog = { msg -> runOnUiThread { tvLog.append("$msg\n") } },
+                        onDone = { success ->
+                            runOnUiThread {
+                                if (success) {
+                                    Toast.makeText(this, "$langName 安装成功！正在重启服务...", Toast.LENGTH_LONG).show()
+                                    btnRestart.performClick()
+                                } else {
+                                    Toast.makeText(this, "$langName 安装失败，请看日志", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    )
+                } else {
+                    Toast.makeText(this, "名称不能为空", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun restartService() {
+        val pwd = etPassword.text.toString().ifBlank { "admin123" }
+        val ws = etWorkspace.text.toString().ifBlank { "/storage/emulated/0/Code" }
+        prefs.edit().putString("pwd", pwd).putString("ws", ws).apply()
+
+        tvLog.text = "正在重启服务...\n"
+        ServerManager.stop()
+        stopService(Intent(this, ServerService::class.java))
+        checkPermissionsAndStart()
+    }
+
+    private fun checkPermissionsAndStart() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1003)
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (!android.os.Environment.isExternalStorageManager()) {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+                intent.addCategory("android.intent.category.DEFAULT")
+                intent.data = Uri.parse("package:$packageName")
+                startActivityForResult(intent, 1001)
+            } else startBackgroundService()
+        } else startBackgroundService()
+    }
+
+    private fun startBackgroundService() {
+        updateUiStarting()
+        val serviceIntent = Intent(this, ServerService::class.java).apply {
+            putExtra("pwd", etPassword.text.toString())
+            putExtra("ws", etWorkspace.text.toString())
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)
+        else startService(serviceIntent)
+
+        Thread {
+            var lastStarting = true
+            while (lastStarting) {
+                Thread.sleep(1000)
+                lastStarting = ServerManager.isStarting
+                if (ServerManager.isRunning) {
+                    runOnUiThread { updateUiRunning() }
+                    break
+                } else if (!ServerManager.isStarting) {
+                    runOnUiThread {
+                        tvStatus.text = "启动失败或已停止"
+                        tvStatus.setTextColor(0xFFF44336.toInt())
+                        btnOpen.isEnabled = false
+                        btnRestart.isEnabled = true
+                        if (ServerManager.lastError.isNotEmpty()) tvLog.append("\n${ServerManager.lastError}\n")
+                    }
+                    break
+                }
+            }
+        }.start()
+    }
+
+    private fun updateUiStarting() {
+        tvStatus.text = "正在启动..."
+        tvStatus.setTextColor(0xFFFF9800.toInt())
+        btnOpen.isEnabled = false
+        btnRestart.isEnabled = false
+    }
+
+    private fun updateUiRunning() {
+        localIp = ServerManager.getLocalIpAddress() ?: "未知 IP"
+        tvStatus.text = "运行中"
+        tvStatus.setTextColor(0xFF4CAF50.toInt())
+        tvIpAddress.text = "http://$localIp:8080"
+        btnOpen.isEnabled = true
+        btnRestart.isEnabled = true
+    }
+
+    private fun openBrowser() {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:8080"))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "打开浏览器失败", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 1001) startBackgroundService()
+    }
+}
