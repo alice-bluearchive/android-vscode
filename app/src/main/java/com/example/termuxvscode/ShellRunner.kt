@@ -3,34 +3,43 @@ package com.example.termuxvscode
 import android.content.Context
 import java.io.File
 
+/**
+ * 终端执行器。
+ *
+ * 环境变量**每次启动进程时重新扫描** langs/，因此用户装 / 卸语言包后无需改代码：
+ *   · PATH             ← 所有 langs/{id}/bin
+ *   · LD_LIBRARY_PATH  ← 所有 langs/{id}/lib
+ *   · PYTHONHOME       ← 动态识别（lib/python3.x 或 bin/python3*）
+ * 唯一需要的是重启 code-server 进程（它 spawn 的终端继承服务进程的环境）。
+ */
 object ShellRunner {
     data class Result(val exitCode: Int, val output: String)
 
+    /**
+     * 列出 langs/ 下所有合格的语言目录（必须含 bin/）。
+     * 这是"动态刷新"的唯一事实来源——不硬编码任何语言名。
+     */
+    fun discoverLangDirs(context: Context): List<File> {
+        val langsDir = File(context.filesDir, "langs")
+        if (!langsDir.isDirectory) return emptyList()
+        return langsDir.listFiles()
+            ?.filter { it.isDirectory && File(it, "bin").isDirectory }
+            ?.sortedBy { it.name }
+            ?: emptyList()
+    }
+
     private fun buildPath(context: Context, nativeDir: String, usrBin: String): String {
         val pathList = mutableListOf<String>()
-        
-        val pythonBin = File(context.filesDir, "langs/python/bin").absolutePath
-        val goBin = File(context.filesDir, "langs/go/bin").absolutePath
-        pathList.add(pythonBin)
-        pathList.add(goBin)
+
+        // 用户安装的语言包优先，这样 python3 会覆盖系统 /system/bin 里的同名命令
+        discoverLangDirs(context).forEach { pathList.add(File(it, "bin").absolutePath) }
 
         pathList.add(usrBin)
         pathList.add(nativeDir)
         pathList.add("/system/bin")
         pathList.add("/system/xbin")
 
-        val langsDir = File(context.filesDir, "langs")
-        if (langsDir.exists() && langsDir.isDirectory) {
-            langsDir.listFiles()?.forEach { langDir ->
-                val langBin = File(langDir, "bin")
-                if (langBin.exists() && langBin.isDirectory) {
-                    if (!pathList.contains(langBin.absolutePath)) {
-                        pathList.add(langBin.absolutePath)
-                    }
-                }
-            }
-        }
-        return pathList.joinToString(":")
+        return pathList.distinct().joinToString(":")
     }
 
     private fun buildLdPath(context: Context, nativeDir: String, usrLib: String): String {
@@ -38,34 +47,46 @@ object ShellRunner {
         libPathList.add(usrLib)
         libPathList.add(nativeDir)
 
-        val langsDir = File(context.filesDir, "langs")
-        if (langsDir.exists() && langsDir.isDirectory) {
-            langsDir.listFiles()?.forEach { langDir ->
-                val libDir = File(langDir, "lib")
-                if (libDir.exists() && libDir.isDirectory) {
-                    libPathList.add(libDir.absolutePath)
-                }
-            }
+        discoverLangDirs(context).forEach { langDir ->
+            File(langDir, "lib").takeIf { it.isDirectory }?.let { libPathList.add(it.absolutePath) }
         }
-        return libPathList.joinToString(":")
+
+        return libPathList.distinct().joinToString(":")
     }
 
+    /**
+     * 动态识别 Python 根目录（即 PYTHONHOME）。
+     * 判据二选一：
+     *   1. lib/python3.x 存在（标准安装布局）
+     *   2. bin/python3* 存在（精简包可能没有完整 stdlib 目录）
+     */
     private fun detectPythonHome(context: Context): String? {
-        val langsDir = File(context.filesDir, "langs")
-        if (langsDir.exists() && langsDir.isDirectory) {
-            for (langDir in langsDir.listFiles() ?: emptyArray()) {
-                val libDir = File(langDir, "lib")
-                if (libDir.exists()) {
-                    val hasPythonLib = libDir.listFiles()?.any { 
-                        it.isDirectory && it.name.startsWith("python3.") 
-                    } ?: false
-                    if (hasPythonLib) {
-                        return langDir.absolutePath
-                    }
-                }
-            }
+        for (langDir in discoverLangDirs(context)) {
+            val libDir = File(langDir, "lib")
+            val hasStdlib = libDir.isDirectory && (libDir.listFiles()?.any {
+                it.isDirectory && it.name.startsWith("python3")
+            } == true)
+            if (hasStdlib) return langDir.absolutePath
+
+            val binDir = File(langDir, "bin")
+            val hasPythonBin = binDir.listFiles()?.any {
+                it.isFile && it.name.startsWith("python3")
+            } == true
+            if (hasPythonBin) return langDir.absolutePath
         }
         return null
+    }
+
+    /** lib/python3.x/site-packages，装 pip 包后能被直接 import */
+    private fun buildPythonPath(pythonHome: String): String {
+        val libRoot = File(pythonHome, "lib")
+        val versioned = libRoot.listFiles()?.firstOrNull {
+            it.isDirectory && it.name.startsWith("python3")
+        } ?: return libRoot.absolutePath
+
+        val parts = mutableListOf(libRoot.absolutePath, versioned.absolutePath)
+        File(versioned, "site-packages").takeIf { it.isDirectory }?.let { parts.add(it.absolutePath) }
+        return parts.joinToString(":")
     }
 
     private fun buildProcessBuilder(context: Context, script: String): ProcessBuilder {
@@ -78,11 +99,11 @@ object ShellRunner {
         val pb = ProcessBuilder(bash, "-lc", script)
         pb.directory(context.filesDir)
         pb.redirectErrorStream(true)
-        
+
         val dynamicPath = buildPath(context, nativeDir, usrBin)
         val dynamicLdPath = buildLdPath(context, nativeDir, usrLib)
         val pythonHome = detectPythonHome(context)
-        
+
         pb.environment().apply {
             put("LD_LIBRARY_PATH", dynamicLdPath)
             put("HOME", context.filesDir.absolutePath)
@@ -91,10 +112,10 @@ object ShellRunner {
             put("TMPDIR", context.cacheDir.absolutePath)
             put("GIT_SSL_CAINFO", File(context.filesDir, "etc/cert.pem").absolutePath)
             put("SSL_CERT_FILE", File(context.filesDir, "etc/cert.pem").absolutePath)
-            
+
             if (pythonHome != null) {
                 put("PYTHONHOME", pythonHome)
-                put("PYTHONPATH", "$pythonHome/lib:${File(pythonHome, "lib").absolutePath}") 
+                put("PYTHONPATH", buildPythonPath(pythonHome))
             }
         }
         return pb
@@ -114,5 +135,17 @@ object ShellRunner {
     fun runBashBackground(context: Context, script: String): Process {
         val pb = buildProcessBuilder(context, script)
         return pb.start()
+    }
+
+    /** 供 UI 展示当前注入的语言环境（调试用） */
+    fun envSummary(context: Context): String {
+        val dirs = discoverLangDirs(context)
+        if (dirs.isEmpty()) return "langs/ 下暂无语言包"
+        val py = detectPythonHome(context)
+        return buildString {
+            append("语言包 ${dirs.size} 个：")
+            append(dirs.joinToString(", ") { it.name })
+            if (py != null) append("（PYTHONHOME=${File(py).name}）")
+        }
     }
 }

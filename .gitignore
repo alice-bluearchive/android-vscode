@@ -6,3 +6,5 @@ local.properties
 .idea/
 *.pkg
 *.tar.gz
+.tmp-gv/
+dist/

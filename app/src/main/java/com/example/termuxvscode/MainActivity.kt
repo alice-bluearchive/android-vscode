@@ -34,6 +34,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRestart: MaterialButton
     private lateinit var btnReset: MaterialButton
     private lateinit var btnLangStore: MaterialButton
+    private lateinit var btnMarket: MaterialButton
 
     private var localIp = ""
     private lateinit var prefs: android.content.SharedPreferences
@@ -58,6 +59,7 @@ class MainActivity : AppCompatActivity() {
         btnRestart = findViewById(R.id.btnRestart)
         btnReset = findViewById(R.id.btnReset)
         btnLangStore = findViewById(R.id.btnLangStore)
+        btnMarket = findViewById(R.id.btnMarket)
 
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         etPassword.setText(prefs.getString("pwd", "admin123"))
@@ -118,6 +120,10 @@ class MainActivity : AppCompatActivity() {
 
         btnLangStore.setOnClickListener {
             openFileLauncher.launch(arrayOf("*/*"))
+        }
+
+        btnMarket.setOnClickListener {
+            startActivity(Intent(this, LanguageStoreActivity::class.java))
         }
 
         if (ServerManager.isRunning) updateUiRunning()
@@ -245,13 +251,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openBrowser() {
+        // 使用内置 GeckoView 浏览器，不再跳转外部浏览器
         try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:8080"))
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
+            startActivity(Intent(this, WebViewActivity::class.java))
         } catch (e: Exception) {
-            Toast.makeText(this, "打开浏览器失败", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "打开内置浏览器失败: ${e.message}", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        promptRestartIfLangsChanged()
+    }
+
+    /** 语言包市场里装 / 卸过包 → 提示重启，否则新的 PATH 进不了终端 */
+    private fun promptRestartIfLangsChanged() {
+        if (!prefs.getBoolean(LanguageStoreActivity.PREF_LANGS_DIRTY, false)) return
+        if (!ServerManager.isRunning) {
+            // 服务没跑，下次启动自然带上新环境变量，直接消标记
+            prefs.edit().putBoolean(LanguageStoreActivity.PREF_LANGS_DIRTY, false).apply()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("语言包已变更")
+            .setMessage("检测到语言包安装 / 卸载操作，需要重启服务才能让新的 PATH、PYTHONHOME 生效。现在重启吗？")
+            .setPositiveButton("立即重启") { _, _ ->
+                prefs.edit().putBoolean(LanguageStoreActivity.PREF_LANGS_DIRTY, false).apply()
+                restartService()
+            }
+            .setNegativeButton("稍后", null)
+            .show()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

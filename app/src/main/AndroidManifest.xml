@@ -25,8 +25,16 @@
     android:theme="@style/Theme.TermuxVSCode">
 <activity
     android:name=".WebViewActivity"
-    android:configChanges="orientation|screenSize|keyboardHidden"
+    android:exported="false"
+    android:hardwareAccelerated="true"
+    android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
     android:theme="@style/Theme.TermuxVSCode" />
+        <activity
+            android:name=".LanguageStoreActivity"
+            android:exported="false"
+            android:label="语言包市场"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.TermuxVSCode" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

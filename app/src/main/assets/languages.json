@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-11-28",
+  "note": "本地模拟远程清单。正式环境由 https://raw.githubusercontent.com/alice-bluearchive/android-vscode/main/languages.json 提供，下载失败时回退到本文件。",
+  "languages": [
+    {
+      "id": "python",
+      "name": "Python 3.14",
+      "version": "3.14.0",
+      "downloadUrl": "https://github.com/alice-bluearchive/android-vscode/releases/download/langpack-v1/python-langpack.tar.gz",
+      "size": 44040192,
+      "description": "含 pip / venv / sqlite3，解压到 langs/python",
+      "core": false,
+      "archiveType": "tar.gz"
+    },
+    {
+      "id": "go",
+      "name": "Go 1.23",
+      "version": "1.23.4",
+      "downloadUrl": "https://github.com/alice-bluearchive/android-vscode/releases/download/langpack-v1/go-langpack.tar.gz",
+      "size": 71303168,
+      "description": "arm64 官方工具链，含 gofmt / go vet",
+      "core": false,
+      "archiveType": "tar.gz"
+    },
+    {
+      "id": "node",
+      "name": "Node.js 22",
+      "version": "22.9.0",
+      "downloadUrl": "",
+      "size": 0,
+      "description": "code-server 运行必需，已随 CS.pkg 内置，不可卸载",
+      "core": true,
+      "archiveType": "tar.gz"
+    }
+  ]
+}

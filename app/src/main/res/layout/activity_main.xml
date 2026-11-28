@@ -123,12 +123,21 @@
                 app:backgroundTint="#D32F2F" />
         </LinearLayout>
 
+        <!-- 语言包市场入口 -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnMarket"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="🌐 语言包市场"
+            app:backgroundTint="#0E639C" />
+
         <!-- 语言包导入按钮 -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnLangStore"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="4dp"
             android:text="📦 导入本地语言包 (tar.gz)"
             app:backgroundTint="#4CAF50" />
 
