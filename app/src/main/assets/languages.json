@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "updatedAt": "2026-11-28",
-  "note": "本地模拟远程清单。正式环境由 https://raw.githubusercontent.com/alice-bluearchive/android-vscode/main/languages.json 提供，下载失败时回退到本文件。",
+  "note": "内置清单，同时作为远程清单的下发格式。远程依次尝试 jsDelivr、raw.githubusercontent，失败自动回退本文件。资源托管在 GitHub Release: langpack-v1",
   "languages": [
     {
       "id": "python",
-      "name": "Python 3.14",
-      "version": "3.14.0",
+      "name": "Python 3.14.10",
+      "version": "3.14.10",
       "downloadUrl": "https://github.com/alice-bluearchive/android-vscode/releases/download/langpack-v1/python-langpack.tar.gz",
-      "size": 44040192,
-      "description": "含 pip / venv / sqlite3，解压到 langs/python",
+      "size": 17524930,
+      "description": "Termux 官方构建：含 pip 26.3 / venv / sqlite3 / ssl / readline，含 18 个依赖包",
       "core": false,
       "archiveType": "tar.gz"
     },
@@ -17,9 +17,9 @@
       "id": "go",
       "name": "Go 1.23",
       "version": "1.23.4",
-      "downloadUrl": "https://github.com/alice-bluearchive/android-vscode/releases/download/langpack-v1/go-langpack.tar.gz",
-      "size": 71303168,
-      "description": "arm64 官方工具链，含 gofmt / go vet",
+      "downloadUrl": "",
+      "size": 0,
+      "description": "官方 arm64 工具链（含 gofmt / go vet）· 语言包尚未发布，可先用“导入本地语言包”",
       "core": false,
       "archiveType": "tar.gz"
     },

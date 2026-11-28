@@ -129,38 +129,43 @@ object LanguageInstaller {
         config: LanguageConfig,
         onLog: (String) -> Unit,
         onProgress: (Progress) -> Unit,
-        onDone: (Boolean) -> Unit
+        onDone: (Boolean, String) -> Unit
     ) {
         cancelling.set(false)
         thread {
             var success = false
+            var reason = ""
             try {
                 if (!config.canDownload) {
-                    onLog("❌ 该条目不支持下载（core 包或缺少下载地址）")
+                    reason = "该条目不支持下载（core 包或缺少下载地址）"
+                    onLog("❌ $reason")
                     return@thread
                 }
                 onLog("开始下载 ${config.name} (${config.version})…")
 
                 val archive = downloadWithMirrors(context, config, onLog, onProgress)
                 if (archive == null) {
-                    onLog("❌ 所有下载源均失败，请检查网络后重试")
+                    reason = if (cancelling.get()) "已取消" else "下载失败：所有镜像都不可用"
+                    onLog("❌ $reason")
                     return@thread
                 }
 
                 onLog("下载完成，开始解压…")
-                success = extractArchive(context, archive, config, onLog)
+                val err = extractArchive(context, archive, config, onLog)
+                success = err == null
+                if (!success) reason = err ?: "解压失败"
 
                 // 无论成败都清掉下载产物，避免占空间
-                archive.delete()
-                File(archive.parentFile, "${config.id}.tar.gz.part").delete()
+                runCatching { archive.delete() }
 
                 if (success) onLog("✅ ${config.name} 安装完成（重启服务后生效）")
             } catch (e: Exception) {
                 Log.e(TAG, "downloadAndInstall 失败", e)
-                onLog("❌ 异常: ${e.message}")
+                reason = "安装异常：${e.message}"
+                onLog("❌ $reason")
                 success = false
             } finally {
-                onDone(success)
+                onDone(success, reason)
             }
         }
     }
@@ -308,42 +313,110 @@ object LanguageInstaller {
      * 解压到 langs/{id}，随后：
      *   · 若包内只有一层同名根目录（如 python/bin/...），提级到 langs/{id}/bin
      *   · 补 bin 目录执行权限
+     *   · 修正脚本 shebang（Android 没有 /usr/bin/env，必须改成绝对路径）
+     *   · 校验包里确实有可执行文件
      *   · 写 .langpack.json
+     *
+     * @return null 表示成功；否则返回给用户看的具体失败原因
      */
     private fun extractArchive(
         context: Context,
         archive: File,
         config: LanguageConfig,
         onLog: (String) -> Unit
-    ): Boolean {
+    ): String? {
         val target = langDir(context, config.id)
         if (target.exists()) target.deleteRecursively()
         if (!target.mkdirs()) {
             onLog("❌ 无法创建目录 ${target.absolutePath}")
-            return false
+            return "无法创建目录 ${target.absolutePath}"
         }
 
-        val cmd = "tar -xzf '${archive.absolutePath}' -C '${target.absolutePath}'"
-        val result = ShellRunner.runBash(context, cmd)
-        if (result.exitCode != 0) {
-            onLog("❌ 解压失败（exit=${result.exitCode}）:\n${result.output.take(600)}")
+        val sizeMb = archive.length() / 1024.0 / 1024.0
+        onLog("解压 ${String.format("%.1f", sizeMb)} MB 到 ${target.name}/ …")
+
+        val stats = try {
+            TarExtractor.extract(archive, target) { done ->
+                if (done > 0 && done % (16 shl 20) < (1 shl 16)) {
+                    onLog("已解压 ${done / 1024 / 1024} MB …")
+                }
+            }
+        } catch (e: TarExtractor.ExtractException) {
+            Log.e(TAG, "解压失败", e)
+            onLog("❌ 解压失败：${e.message}")
             target.deleteRecursively()
-            return false
+            return "解压失败：${e.message}"
+        } catch (e: Exception) {
+            Log.e(TAG, "解压异常", e)
+            onLog("❌ 解压异常：${e.message}")
+            target.deleteRecursively()
+            return "解压异常（${e.javaClass.simpleName}）：${e.message}"
         }
+        onLog("解压完成：$stats")
 
         flattenSingleRoot(target)
 
         // 语言包的 bin 需要可执行位
         ShellRunner.runBash(context, "chmod -R 755 '${File(target, "bin").absolutePath}' 2>/dev/null || true")
+        ShellRunner.runBash(context, "chmod 755 '${target.absolutePath}' 2>/dev/null || true")
 
-        val hasBin = File(target, "bin").isDirectory
+        rewriteShebangs(target, onLog)
+
+        val binDir = File(target, "bin")
+        val hasBin = binDir.isDirectory
         val hasLib = File(target, "lib").isDirectory
         if (!hasBin && !hasLib) {
-            onLog("⚠️ 包内未找到 bin/ 或 lib/ 目录，可能不是标准语言包")
+            onLog("❌ 包内未找到 bin/ 或 lib/ 目录，不是标准语言包")
+            target.deleteRecursively()
+            return "包结构不对：缺少 bin/ 与 lib/（这不像语言包）"
+        }
+        if (hasBin) {
+            val exes = binDir.listFiles()?.filter { it.isFile }?.map { it.name } ?: emptyList()
+            if (exes.isEmpty()) {
+                onLog("❌ bin/ 是空的")
+                target.deleteRecursively()
+                return "包损坏：bin/ 目录为空"
+            }
+            onLog("可执行文件：${exes.take(8).joinToString(", ")}${if (exes.size > 8) " …" else ""}")
+            if (config.id == "python" && exes.none { it.startsWith("python3") || it == "python" }) {
+                target.deleteRecursively()
+                return "包里没有 python3 可执行文件"
+            }
         }
 
         writeMeta(context, config, target)
-        return true
+        return null
+    }
+
+    /**
+     * 把 bin/ 里脚本的首行 shebang 改成本机绝对路径。
+     *
+     * Android 上没有 /usr/bin/env，也没有 Termux 的
+     * /data/data/com.termux/files/usr/bin，所以 pip、easy_install 这类脚本
+     * 若不改写，直接执行会 "No such file or directory"。
+     */
+    private fun rewriteShebangs(target: File, onLog: (String) -> Unit) {
+        val bin = File(target, "bin")
+        if (!bin.isDirectory) return
+        var fixed = 0
+        bin.listFiles()?.forEach { f ->
+            if (!f.isFile || f.length() > (1 shl 20)) return@forEach
+            val bytes = runCatching { f.readBytes() }.getOrNull() ?: return@forEach
+            if (bytes.size < 3 || bytes[0] != '#'.code.toByte() || bytes[1] != '!'.code.toByte()) return@forEach
+            val nl = bytes.indexOfFirst { it == '\n'.code.toByte() }
+            if (nl < 0 || nl > 512) return@forEach
+            val line = String(bytes, 2, nl - 2, Charsets.UTF_8).trim()
+            if (line.isEmpty()) return@forEach
+            val interp = line.split(Regex("\\s+")).lastOrNull() ?: return@forEach
+            val base = interp.substringAfterLast('/')
+            val candidate = File(bin, base)
+            if (!candidate.isFile) return@forEach
+            val desired = "#!${candidate.absolutePath}"
+            if (line == desired) return@forEach
+            val rest = String(bytes, nl, bytes.size - nl, Charsets.UTF_8)
+            runCatching { f.writeText(desired + rest) }.onSuccess { fixed++ }
+        }
+        if (fixed > 0) onLog("已修正 $fixed 个脚本的解释器路径")
     }
 
     /** 解压后常见形态：langs/python/python/bin/… → 需要把多余那层消掉 */
@@ -385,11 +458,12 @@ object LanguageInstaller {
         uri: Uri,
         langName: String,
         onLog: (String) -> Unit,
-        onDone: (Boolean) -> Unit
+        onDone: (Boolean, String) -> Unit
     ) {
         cancelling.set(false)
         thread {
             var success = false
+            var reason = ""
             try {
                 onLog("正在读取本地文件…")
                 val cacheDir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
@@ -414,15 +488,18 @@ object LanguageInstaller {
                     isCore = false,
                     archiveType = "tar.gz"
                 )
-                success = extractArchive(context, saveFile, cfg, onLog)
-                saveFile.delete()
+                val err = extractArchive(context, saveFile, cfg, onLog)
+                success = err == null
+                if (!success) reason = err ?: "解压失败"
+                runCatching { saveFile.delete() }
                 if (success) onLog("✅ $langName 安装成功（重启服务后生效）")
             } catch (e: Exception) {
                 Log.e(TAG, "installFromUri 失败", e)
-                onLog("❌ 异常: ${e.message}")
+                reason = "导入异常：${e.message}"
+                onLog("❌ $reason")
                 success = false
             } finally {
-                onDone(success)
+                onDone(success, reason)
             }
         }
     }

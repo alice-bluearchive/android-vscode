@@ -156,13 +156,17 @@ class MainActivity : AppCompatActivity() {
                         uri = uri,
                         langName = langName,
                         onLog = { msg -> runOnUiThread { tvLog.append("$msg\n") } },
-                        onDone = { success ->
+                        onDone = { success, reason ->
                             runOnUiThread {
                                 if (success) {
                                     Toast.makeText(this, "$langName 安装成功！正在重启服务...", Toast.LENGTH_LONG).show()
                                     btnRestart.performClick()
                                 } else {
-                                    Toast.makeText(this, "$langName 安装失败，请看日志", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(
+                                        this,
+                                        "$langName 安装失败：${reason.ifBlank { "未知原因" }}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
                                 }
                             }
                         }

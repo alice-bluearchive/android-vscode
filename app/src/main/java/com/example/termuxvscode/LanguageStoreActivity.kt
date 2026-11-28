@@ -274,7 +274,7 @@ class LanguageStoreActivity : AppCompatActivity() {
                     adapter.refresh(row)
                 }
             },
-            onDone = { success ->
+            onDone = { success, reason ->
                 runOnUiThread {
                     if (success) {
                         applyInstalledState(row)
@@ -283,8 +283,9 @@ class LanguageStoreActivity : AppCompatActivity() {
                         askRestart()
                     } else {
                         row.status = LanguageAdapter.Status.FAILED
-                        row.message = "下载或解压失败，点重试"
+                        row.message = if (reason.isBlank()) "失败，点重试" else "$reason（点重试）"
                         row.progress = 0
+                        Toast.makeText(this, reason.ifBlank { "安装失败" }, Toast.LENGTH_LONG).show()
                     }
                     adapter.refresh(row)
                     updateStorageAsync()
@@ -321,12 +322,12 @@ class LanguageStoreActivity : AppCompatActivity() {
                     uri = uri,
                     langName = name,
                     onLog = { msg -> Log.d(TAG, msg) },
-                    onDone = { ok ->
+                    onDone = { ok, reason ->
                         runOnUiThread {
                             pbLoading.visibility = View.GONE
                             Toast.makeText(
                                 this,
-                                if (ok) "$name 安装完成" else "$name 安装失败，请看日志",
+                                if (ok) "$name 安装完成" else "安装失败：${reason.ifBlank { "未知原因" }}",
                                 Toast.LENGTH_LONG
                             ).show()
                             if (ok) {

@@ -48,8 +48,15 @@ object LanguageCatalog {
 
     private const val TAG = "LanguageCatalog"
     private const val ASSET_NAME = "languages.json"
-    private const val REMOTE_URL =
-        "https://raw.githubusercontent.com/alice-bluearchive/android-vscode/main/languages.json"
+
+    /**
+     * 远程清单候选：jsDelivr 在国内通常比 raw.githubusercontent 通得快，
+     * 依次尝试，全部失败则用内置副本（离线可用）。
+     */
+    private val REMOTE_URLS = listOf(
+        "https://cdn.jsdelivr.net/gh/alice-bluearchive/android-vscode@main/app/src/main/assets/languages.json",
+        "https://raw.githubusercontent.com/alice-bluearchive/android-vscode/main/app/src/main/assets/languages.json"
+    )
 
     /** 内置清单（永远可用，作为兜底） */
     fun loadBundled(context: Context): List<LanguageConfig> =
@@ -64,16 +71,19 @@ object LanguageCatalog {
      * 注意：这里刻意**同步**执行，调用方需放在工作线程。
      */
     fun load(context: Context): List<LanguageConfig> {
-        val remote = runCatching { fetchRemote() }.getOrNull()
-        if (!remote.isNullOrEmpty()) {
-            Log.i(TAG, "使用远程清单，共 ${remote.size} 项")
-            return remote
+        for (url in REMOTE_URLS) {
+            val remote = runCatching { fetchRemote(url) }.getOrNull()
+            if (!remote.isNullOrEmpty()) {
+                Log.i(TAG, "使用远程清单（$url），共 ${remote.size} 项")
+                return remote
+            }
         }
+        Log.i(TAG, "远程清单不可用，回退内置副本")
         return loadBundled(context)
     }
 
-    private fun fetchRemote(): List<LanguageConfig>? {
-        val conn = (java.net.URL(REMOTE_URL).openConnection() as java.net.HttpURLConnection).apply {
+    private fun fetchRemote(url: String): List<LanguageConfig>? {
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
             connectTimeout = 6000
             readTimeout = 8000
             setRequestProperty("User-Agent", "TermuxVSCode")
