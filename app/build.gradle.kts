@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.termuxvscode"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "2.2.1-langpack"
+        versionCode = 8
+        versionName = "2.2.2-langpack"
 
         // 只保留 arm64-v8a：GeckoView 是体积大户，单架构可省下约 3/4 的 .so 体积
         ndk {

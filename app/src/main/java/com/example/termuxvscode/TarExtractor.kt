@@ -122,6 +122,9 @@ object TarExtractor {
                         '1' -> {
                             target.parentFile?.mkdirs()
                             val src = safeResolve(destRoot, linkName)
+                                // 硬链接指向的可能是「归档根目录 + 路径」，去掉首段再试一次
+                                ?: linkName.split('/').drop(1).takeIf { it.isNotEmpty() }
+                                    ?.let { safeResolve(destRoot, it.joinToString("/")) }
                             if (src != null && src.exists()) {
                                 try {
                                     if (target.exists()) target.delete()

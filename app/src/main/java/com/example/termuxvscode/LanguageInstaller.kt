@@ -385,7 +385,36 @@ object LanguageInstaller {
         }
 
         writeMeta(context, config, target)
+        smokeTest(context, config.id, target, onLog)
         return null
+    }
+
+    /**
+     * 装完立刻跑一次，确认「装上」等于「能用」。
+     *
+     * Android 没有 /usr/bin/env，Termux 二进制又是按固定 prefix 编译的，
+     * 任何一处没对齐都会在用户第一次敲 python 时才暴露。这里提前把结论打到日志里。
+     */
+    private fun smokeTest(context: Context, id: String, target: File, onLog: (String) -> Unit) {
+        if (id != "python") return
+        val binDir = File(target, "bin")
+        val py = binDir.listFiles()?.firstOrNull { it.isFile && it.name.matches(Regex("python3(\\.\\d+)?")) }
+        if (py == null) {
+            onLog("⚠️ 自检跳过：bin/ 下找不到 python3")
+            return
+        }
+        val libDir = File(target, "lib").absolutePath
+        val cmd = "PYTHONHOME=\"${target.absolutePath}\" " +
+                "LD_LIBRARY_PATH=\"$libDir:\$LD_LIBRARY_PATH\" " +
+                "\"${py.absolutePath}\" -c \"import sys,ssl,sqlite3;print('PYOK',sys.version.split()[0])\""
+        val r = runCatching { ShellRunner.runBash(context, cmd) }.getOrNull()
+        val out = r?.output?.trim().orEmpty()
+        when {
+            out.contains("PYOK") ->
+                onLog("✅ 自检通过：Python ${out.substringAfter("PYOK").trim()} 可运行（ssl / sqlite3 正常）")
+            else ->
+                onLog("⚠️ 自检未通过（exit=${r?.exitCode}）：${out.take(400)}")
+        }
     }
 
     /**
