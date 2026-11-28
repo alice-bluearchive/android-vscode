@@ -2,6 +2,7 @@ package com.example.termuxvscode
 
 import android.content.Context
 import android.net.Uri
+import android.system.Os
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
@@ -9,6 +10,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -312,7 +314,8 @@ object LanguageInstaller {
     /**
      * 解压到 langs/{id}，随后：
      *   · 若包内只有一层同名根目录（如 python/bin/...），提级到 langs/{id}/bin
-     *   · 补 bin 目录执行权限
+     *   · 修复被剥掉 Termux 前缀后断掉的软链
+     *   · 用 Os.chmod 补执行权限（不依赖 shell）
      *   · 修正脚本 shebang（Android 没有 /usr/bin/env，必须改成绝对路径）
      *   · 校验包里确实有可执行文件
      *   · 写 .langpack.json
@@ -355,10 +358,11 @@ object LanguageInstaller {
         onLog("解压完成：$stats")
 
         flattenSingleRoot(target)
+        normalizeSymlinks(target, onLog)
 
-        // 语言包的 bin 需要可执行位
-        ShellRunner.runBash(context, "chmod -R 755 '${File(target, "bin").absolutePath}' 2>/dev/null || true")
-        ShellRunner.runBash(context, "chmod 755 '${target.absolutePath}' 2>/dev/null || true")
+        // 权限位用 Os.chmod 直接补，不依赖 shell（避免 chmod 静默失败）
+        val fixed = repairPermissions(target)
+        if (fixed > 0) onLog("已校准 $fixed 个文件/目录的权限位")
 
         rewriteShebangs(target, onLog)
 
@@ -385,37 +389,174 @@ object LanguageInstaller {
         }
 
         writeMeta(context, config, target)
-        smokeTest(context, config.id, target, onLog)
+        runSelfTest(context, config.id).let { st ->
+            if (st.ok) onLog("✅ 自检通过：${st.detail}") else onLog("⚠️ 自检未通过：${st.detail}")
+        }
         return null
     }
 
+    // ── 权限 / 符号链接 / 自检 ─────────────────────────────────────────────
+
+    private const val MODE_DIR = 0b111_101_101    // 0755
+    private const val MODE_EXEC = 0b111_101_101   // 0755
+    private const val MODE_FILE = 0b110_100_100   // 0644
+
+    /** Termux 的固定前缀：包里残留的绝对链接要按这个剥掉 */
+    private const val TERMUX_PREFIX = "/data/data/com.termux/files/usr/"
+
     /**
-     * 装完立刻跑一次，确认「装上」等于「能用」。
+     * 补齐权限位。目录 0755，bin/ 下与 .so 一律 0755，其余 0644。
      *
-     * Android 没有 /usr/bin/env，Termux 二进制又是按固定 prefix 编译的，
-     * 任何一处没对齐都会在用户第一次敲 python 时才暴露。这里提前把结论打到日志里。
+     * 为什么不直接 `chmod -R 755`：那需要 fork 一个进程，慢且失败时被 `|| true` 吞掉，
+     * 出问题时完全看不到线索。这里用 [Os.chmod] 同步执行，失败会落到 Log。
+     *
+     * @return 实际改动的条目数
      */
-    private fun smokeTest(context: Context, id: String, target: File, onLog: (String) -> Unit) {
-        if (id != "python") return
-        val binDir = File(target, "bin")
-        val py = binDir.listFiles()?.firstOrNull { it.isFile && it.name.matches(Regex("python3(\\.\\d+)?")) }
-        if (py == null) {
-            onLog("⚠️ 自检跳过：bin/ 下找不到 python3")
-            return
+    fun repairPermissions(root: File): Int {
+        if (!root.isDirectory) return 0
+        var changed = 0
+        val stack = ArrayDeque<File>()
+        stack.addLast(root)
+        while (stack.isNotEmpty()) {
+            val dir = stack.removeLast()
+            if (chmod(dir, MODE_DIR)) changed++
+            dir.listFiles()?.forEach { f ->
+                when {
+                    isSymlink(f) -> Unit                       // 链接本身没有权限位，跳过
+                    f.isDirectory -> stack.addLast(f)
+                    else -> {
+                        val mode = if (dir.name == "bin" || f.name.endsWith(".so")) MODE_EXEC else MODE_FILE
+                        if (chmod(f, mode)) changed++
+                    }
+                }
+            }
         }
+        return changed
+    }
+
+    private fun chmod(f: File, mode: Int): Boolean = try {
+        Os.chmod(f.absolutePath, mode)
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "chmod ${Integer.toOctalString(mode)} 失败：${f.absolutePath}（${e.message}）")
+        false
+    }
+
+    private fun isSymlink(f: File): Boolean = try {
+        Os.lstat(f.absolutePath).st_mode and 0xF000 == 0xA000
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * 修复解压后断掉的软链。
+     *
+     * Termux 的 deb 里软链是绝对路径（/data/data/com.termux/files/usr/bin/python3.14），
+     * 打包时被剥成 bin/python3.14；如果直接按「相对 bin/」解析就会指向
+     * langs/python/bin/bin/python3.14 这种不存在的路径，于是 python 直接 ENOENT。
+     * 这里统一重建成指向包内真实文件的绝对链接。
+     */
+    private fun normalizeSymlinks(root: File, onLog: (String) -> Unit) {
+        var fixed = 0
+        val stack = ArrayDeque<File>()
+        stack.addLast(root)
+        while (stack.isNotEmpty()) {
+            val dir = stack.removeLast()
+            dir.listFiles()?.forEach { f ->
+                if (isSymlink(f)) {
+                    val link = runCatching { Os.readlink(f.absolutePath) }.getOrNull() ?: return@forEach
+                    // 相对链接按所在目录解析；绝对链接按包根解析（剥掉 Termux 前缀）
+                    val asRelative = File(f.parentFile, link)
+                    if (asRelative.exists()) return@forEach
+                    val stripped = if (link.startsWith("/")) link.removePrefix(TERMUX_PREFIX).trimStart('/') else link
+                    val asRoot = File(root, stripped)
+                    if (!asRoot.exists()) {
+                        Log.w(TAG, "软链目标不存在：$link -> $stripped")
+                        return@forEach
+                    }
+                    runCatching {
+                        f.delete()
+                        Os.symlink(asRoot.absolutePath, f.absolutePath)
+                        fixed++
+                    }.onFailure { Log.w(TAG, "重建软链失败 ${f.absolutePath}", it) }
+                } else if (f.isDirectory) {
+                    stack.addLast(f)
+                }
+            }
+        }
+        if (fixed > 0) onLog("已修正 $fixed 个符号链接")
+    }
+
+    data class SelfTest(val ok: Boolean, val detail: String)
+
+    /**
+     * 装完立刻执行一次，确认「装上」等于「能用」。
+     *
+     * 直接用 [ProcessBuilder] 起进程而不是套一层 bash，好处是异常能落到我们自己手里：
+     * 如果是系统层面拒绝执行（EACCES / error=13），能立刻给用户一句人话，
+     * 而不是让他到终端里对着 "Permission denied" 猜。
+     */
+    fun runSelfTest(context: Context, id: String): SelfTest {
+        val target = langDir(context, id)
+        if (!target.isDirectory) return SelfTest(false, "未安装")
+
+        val bin = File(target, "bin")
+        val py = bin.listFiles()?.firstOrNull { f ->
+            f.getName().let { it == "python3" || it.matches(Regex("python3\\.\\d+")) }
+        } ?: return SelfTest(false, "bin/ 下没有 python3")
+
         val libDir = File(target, "lib").absolutePath
-        val cmd = "PYTHONHOME=\"${target.absolutePath}\" " +
-                "LD_LIBRARY_PATH=\"$libDir:\$LD_LIBRARY_PATH\" " +
-                "\"${py.absolutePath}\" -c \"import sys,ssl,sqlite3;print('PYOK',sys.version.split()[0])\""
-        val r = runCatching { ShellRunner.runBash(context, cmd) }.getOrNull()
-        val out = r?.output?.trim().orEmpty()
-        when {
-            out.contains("PYOK") ->
-                onLog("✅ 自检通过：Python ${out.substringAfter("PYOK").trim()} 可运行（ssl / sqlite3 正常）")
-            else ->
-                onLog("⚠️ 自检未通过（exit=${r?.exitCode}）：${out.take(400)}")
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        val env = mapOf(
+            "HOME" to context.filesDir.absolutePath,
+            "TMPDIR" to context.cacheDir.absolutePath,
+            "PREFIX" to File(context.filesDir, "usr").absolutePath,
+            "PATH" to listOf(bin.absolutePath, File(context.filesDir, "usr/bin").absolutePath, "/system/bin")
+                .joinToString(":"),
+            "LD_LIBRARY_PATH" to listOf(libDir, nativeDir).joinToString(":"),
+            "PYTHONHOME" to target.absolutePath,
+            "PYTHONPATH" to ShellRunner.buildPythonPath(target.absolutePath)
+        )
+
+        return try {
+            val pb = ProcessBuilder(py.absolutePath, "-c", PY_PROBE)
+            pb.redirectErrorStream(true)
+            pb.environment().putAll(env)
+            val p = pb.start()
+            val out = p.inputStream.bufferedReader().readText().trim()
+            val finished = p.waitFor(30, TimeUnit.SECONDS)
+            if (!finished) {
+                p.destroy()
+                return SelfTest(false, "执行超时（30s），可能是动态库缺失导致卡住")
+            }
+            when {
+                out.contains("PYOK") ->
+                    SelfTest(true, "Python ${out.substringAfter("PYOK").trim()} 可运行（ssl / sqlite3 正常）")
+                else -> SelfTest(
+                    false,
+                    "退出码 ${p.exitValue()}：${out.take(300).ifBlank { "无输出" }}"
+                )
+            }
+        } catch (e: Exception) {
+            SelfTest(false, explainExecError(e))
         }
     }
+
+    /** 把 execve 的 errno 翻译成能指导用户排查的话 */
+    private fun explainExecError(e: Exception): String {
+        val msg = e.message.orEmpty()
+        return when {
+            msg.contains("error=13") || msg.contains("Permission denied") ->
+                "系统拒绝执行该二进制（EACCES）。请确认 App 是最新版本（targetSdk 已锁 28）"
+            msg.contains("error=2") || msg.contains("No such file") ->
+                "找不到可执行文件或解释器（ENOENT），软链可能仍指向 Termux 原路径"
+            msg.contains("error=8") || msg.contains("Exec format error") ->
+                "该二进制不是 arm64 架构（EXEC_FORMAT）"
+            else -> msg.ifBlank { e.javaClass.simpleName }
+        }
+    }
+
+    private const val PY_PROBE = "import sys,ssl,sqlite3;print('PYOK',sys.version.split()[0])"
 
     /**
      * 把 bin/ 里脚本的首行 shebang 改成本机绝对路径。
@@ -436,9 +577,18 @@ object LanguageInstaller {
             if (nl < 0 || nl > 512) return@forEach
             val line = String(bytes, 2, nl - 2, Charsets.UTF_8).trim()
             if (line.isEmpty()) return@forEach
-            val interp = line.split(Regex("\\s+")).lastOrNull() ?: return@forEach
-            val base = interp.substringAfterLast('/')
-            val candidate = File(bin, base)
+            // 两种形态都要认：
+            //   #!/data/data/com.termux/files/usr/bin/python3   → 取第一段
+            //   #!/usr/bin/env python3                          → 取 env 后面那个
+            val parts = line.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val firstBase = parts.firstOrNull()?.substringAfterLast('/').orEmpty()
+            val interpName = if (firstBase == "env") {
+                parts.getOrNull(1)?.substringAfterLast('/')
+            } else {
+                firstBase
+            }
+            if (interpName.isNullOrBlank()) return@forEach
+            val candidate = File(bin, interpName)
             if (!candidate.isFile) return@forEach
             val desired = "#!${candidate.absolutePath}"
             if (line == desired) return@forEach

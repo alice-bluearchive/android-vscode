@@ -5,10 +5,14 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     
-    <!-- 存储权限 -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- 存储权限
+         targetSdk 固定 28（见 build.gradle.kts 说明），因此走 legacy 存储模型：
+         只要拿到 READ/WRITE_EXTERNAL_STORAGE 就能读写 /sdcard 任意路径。
+         注意不能加 android:maxSdkVersion，否则 Android 13+ 上这两个权限不会声明，
+         工作区 /storage/emulated/0/Code 会变成只读。
+         MANAGE_EXTERNAL_STORAGE 只对 targetSdk>=30 生效，对本应用无意义，故不声明。 -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
 
     <!-- 前台服务与通知权限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

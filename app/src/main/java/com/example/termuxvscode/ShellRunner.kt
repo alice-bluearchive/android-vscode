@@ -78,7 +78,7 @@ object ShellRunner {
     }
 
     /** lib/python3.x/site-packages，装 pip 包后能被直接 import */
-    private fun buildPythonPath(pythonHome: String): String {
+    fun buildPythonPath(pythonHome: String): String {
         val libRoot = File(pythonHome, "lib")
         val versioned = libRoot.listFiles()?.firstOrNull {
             it.isDirectory && it.name.startsWith("python3")

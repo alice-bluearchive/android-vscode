@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +23,11 @@ import java.net.Socket
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        private const val REQ_STORAGE = 1002
+        private const val REQ_NOTIFICATION = 1003
+    }
 
     private lateinit var tvStatus: TextView
     private lateinit var tvIpAddress: TextView
@@ -191,20 +195,52 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkPermissionsAndStart() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1003)
-            }
+        // Android 13+ 通知权限。targetSdk 28 时系统会随通知渠道自动授予，这里只做兜底，
+        // 用户拒绝也不影响 code-server 启动。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATION)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!android.os.Environment.isExternalStorageManager()) {
-                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-                intent.addCategory("android.intent.category.DEFAULT")
-                intent.data = Uri.parse("package:$packageName")
-                startActivityForResult(intent, 1001)
-            } else startBackgroundService()
-        } else startBackgroundService()
+        // 共享存储：targetSdk 28 → legacy 存储模型，MANAGE_EXTERNAL_STORAGE 不适用
+        // （那是 targetSdk>=30 才可授予的），只能靠运行时申请 READ/WRITE_EXTERNAL_STORAGE。
+        // 这两个权限一拿到，Android 11~16 上都能直接读写 /sdcard 任意路径。
+        val needStorage = ContextCompat.checkSelfPermission(
+            this, Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) != PackageManager.PERMISSION_GRANTED
+        if (needStorage) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ),
+                REQ_STORAGE
+            )
+            return
+        }
+        startBackgroundService()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_STORAGE) return
+        val granted = grantResults.isNotEmpty() &&
+            grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+        if (!granted) {
+            // 没有存储权限时工作区无法落到 /sdcard，ServerManager 会自动退到私有目录
+            Toast.makeText(
+                this,
+                "未授予存储权限，工作区将退回 App 私有目录",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        startBackgroundService()
     }
 
     private fun startBackgroundService() {

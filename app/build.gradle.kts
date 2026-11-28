@@ -11,9 +11,21 @@ android {
     defaultConfig {
         applicationId = "com.example.termuxvscode"
         minSdk = 26
-        targetSdk = 36
-        versionCode = 8
-        versionName = "2.2.2-langpack"
+        /**
+         * targetSdk 必须停留在 28，不能升到 29+。
+         *
+         * 原因：Android 10 起按 targetSdkVersion 把应用划入不同的 SELinux 域，
+         * untrusted_app_29 及更高的域对 app_data_file（files/ cache/ code_cache/）
+         * 取消了 execute 权限。于是 `files/langs/python/bin/python3` 这种落在私有目录的
+         * ELF 一执行就是 EACCES（bash 报 "Permission denied"），即使 chmod 755 也没用。
+         *
+         * 本项目是一个 Termux 式的 Linux 用户态载体：语言包只能下载到私有目录，
+         * 无法预置进 APK 的 nativeLibraryDir，因此只能沿用 Termux 自己的做法 —— 锁 28。
+         * 代价是不能用 MANAGE_EXTERNAL_STORAGE，共享存储改走 legacy + WRITE_EXTERNAL_STORAGE。
+         */
+        targetSdk = 28
+        versionCode = 9
+        versionName = "2.2.3-langpack"
 
         // 只保留 arm64-v8a：GeckoView 是体积大户，单架构可省下约 3/4 的 .so 体积
         ndk {
@@ -45,6 +57,12 @@ android {
     androidResources {
         // CS.pkg 是压缩包，再压缩一次毫无意义且极慢，直接 store
         noCompress += listOf("pkg")
+    }
+
+    lint {
+        // targetSdk 28 是刻意选择（见 defaultConfig 里的说明），不要让 lint 当成错误
+        disable += "ExpiredTargetSdkVersion"
+        abortOnError = false
     }
 }
 

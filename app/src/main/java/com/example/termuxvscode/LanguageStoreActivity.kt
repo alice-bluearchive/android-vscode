@@ -79,6 +79,12 @@ class LanguageStoreActivity : AppCompatActivity() {
     private fun loadCatalog(showToast: Boolean) {
         pbLoading.visibility = View.VISIBLE
         thread {
+            // 老版本装的语言包可能缺执行位、或软链还指着 Termux 原始路径，
+            // 这里每次进页面顺手修一遍（幂等、纯 chmod，开销可忽略）
+            LanguageInstaller.langsDir(this).listFiles()
+                ?.filter { it.isDirectory }
+                ?.forEach { LanguageInstaller.repairPermissions(it) }
+
             val configs = LanguageCatalog.load(this)
             runOnUiThread {
                 rows.clear()
@@ -212,14 +218,33 @@ class LanguageStoreActivity : AppCompatActivity() {
                     append("目录：langs/${c.id}")
                 }
             )
-            .setItems(arrayOf("重新安装（覆盖）", "卸载并删除文件")) { _, which ->
+            .setItems(arrayOf("重新安装（覆盖）", "重新校准权限并自检", "卸载并删除文件")) { _, which ->
                 when (which) {
                     0 -> startDownload(row)
-                    1 -> confirmUninstall(row)
+                    1 -> repairAndTest(row)
+                    2 -> confirmUninstall(row)
                 }
             }
             .setNegativeButton("关闭", null)
             .show()
+    }
+
+    /** 重装权限位 + 真跑一次 python，把结论直接摆给用户看 */
+    private fun repairAndTest(row: LanguageAdapter.RowState) {
+        val c = row.config
+        Toast.makeText(this, "正在校准权限并自检…", Toast.LENGTH_SHORT).show()
+        thread {
+            val fixed = LanguageInstaller.repairPermissions(LanguageInstaller.langDir(this, c.id))
+            val st = LanguageInstaller.runSelfTest(this, c.id)
+            runOnUiThread {
+                AlertDialog.Builder(this)
+                    .setTitle(if (st.ok) "✅ 自检通过" else "⚠️ 自检未通过")
+                    .setMessage("已校准 $fixed 个文件/目录\n\n${st.detail}")
+                    .setPositiveButton("好", null)
+                    .show()
+                if (st.ok) markLangsDirty()
+            }
+        }
     }
 
     private fun confirmUninstall(row: LanguageAdapter.RowState) {

@@ -40,15 +40,9 @@ object ServerManager {
                 AssetInstaller.installLibs(context)
                 AssetInstaller.createSymlinks(context)
 
-                // 在启动 node 之前，用 Kotlin 单独处理 Python 软链接
-                val pythonBinDir = File(context.filesDir, "langs/python/bin")
-                if (pythonBinDir.exists()) {
-                    val execBin = File(context.applicationInfo.nativeLibraryDir, "libpython3_exec.so")
-                    if (execBin.exists()) {
-                        File(pythonBinDir, "python3").delete()
-                        ShellRunner.runBash(context, "ln -sf ${execBin.absolutePath} ${File(pythonBinDir, "python3").absolutePath} || true")
-                    }
-                }
+                // 注：这里曾经把 langs/python/bin/python3 软链到 jniLibs/libpython3_exec.so。
+                // 那个存根只有 4.6 KB，内部 rpath 仍指向 /data/data/com.termux/files/usr/lib，
+                // 永远不可能加载成功，反而会把真实的 python3 覆盖掉，故已删除。
 
                 log("2. 准备检查并解压 CS.pkg...", onLog)
                 val pkgFile = File(context.filesDir, "CS.pkg")
@@ -92,9 +86,7 @@ object ServerManager {
                 }
 
                 log("4. 启动 Node 进程 (HTTP)...", onLog)
-                val finalWorkspace = if (workspace.isBlank()) "/storage/emulated/0/Code" else workspace
-                val workspaceDir = File(finalWorkspace)
-                if (!workspaceDir.exists()) try { workspaceDir.mkdirs() } catch (_: Exception) {}
+                val finalWorkspace = prepareWorkspace(context, workspace, onLog)
 
                 val startScript = """
                     cd ${codeServerDir.absolutePath}
@@ -155,6 +147,38 @@ object ServerManager {
     private fun log(msg: String, onLog: (String) -> Unit) {
         lastLog = msg
         onLog(msg)
+    }
+
+    /**
+     * 挑一个真正可写的工作区目录。
+     *
+     * targetSdk 28 走 legacy 存储模型，正常情况 /storage/emulated/0/Code 直接可写；
+     * 但用户可能拒绝了存储权限，或者部分 ROM 策略更严，这里落盘写一个探针文件确认，
+     * 失败就逐级后退，最后退到 App 私有目录，避免 code-server 起来了却建不了文件。
+     */
+    private fun prepareWorkspace(context: Context, requested: String, onLog: (String) -> Unit): String {
+        val fallback = File(context.filesDir, "workspace").absolutePath
+        val candidates = buildList {
+            if (requested.isNotBlank()) add(requested.trim())
+            add("/storage/emulated/0/Code")
+            add(fallback)
+        }.distinct()
+
+        candidates.forEachIndexed { index, path ->
+            val dir = File(path)
+            try {
+                if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("mkdirs 失败")
+                val probe = File(dir, ".write_probe")
+                probe.writeText("ok")
+                probe.delete()
+                if (index > 0) onLog("⚠️ 原工作区不可写，改用 $path")
+                return dir.absolutePath
+            } catch (e: Exception) {
+                onLog("⚠️ 工作区 $path 不可用：${e.message}")
+            }
+        }
+        // 连私有目录都写不了就没什么可退的了，仍返回路径让 node 自己报错
+        return fallback
     }
 
     private fun error(msg: String, onError: (String) -> Unit) {
