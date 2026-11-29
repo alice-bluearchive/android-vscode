@@ -120,6 +120,10 @@ object ShellRunner {
             buildIncludePath(context).takeIf { it.isNotEmpty() }?.let { put("CPATH", it) }
             buildLibraryPath(context).takeIf { it.isNotEmpty() }?.let { put("LIBRARY_PATH", it) }
 
+            // terminfo：Termux 的 ncurses 把路径写死成 /data/data/com.termux/files/usr/share/terminfo，
+            // 我们的包名不同，不告诉它就会 `clear` → "terminals database is inaccessible"。
+            put("TERMINFO_DIRS", buildTerminfoDirs(context))
+
             if (pythonHome != null) {
                 put("PYTHONHOME", pythonHome)
                 put("PYTHONPATH", buildPythonPath(pythonHome))
@@ -200,6 +204,25 @@ object ShellRunner {
         discoverLangDirs(context)
             .mapNotNull { File(it, "lib").takeIf(File::isDirectory)?.absolutePath }
             .joinToString(":")
+
+    /**
+     * terminfo 搜索路径（TERMINFO_DIRS）。
+     *
+     * ncurses 编译期把默认路径写死成 Termux 的 `$PREFIX/share/terminfo`。我们包名不同，
+     * 那个目录不存在，于是 `clear` 直接报 "terminals database is inaccessible"，
+     * vim / top / less 这些全屏程序同理。
+     *
+     * 注意语义：**一旦设置了 TERMINFO_DIRS，编译期的默认路径会被整体替换**，
+     * 所以要把所有可能的位置一并列出来，而不是只给一个。
+     */
+    fun buildTerminfoDirs(context: Context): String = buildList {
+        // 1. App 内置（assets/terminfo → files/usr/share/terminfo），保证基本可用
+        add(File(context.filesDir, "usr/share/terminfo").absolutePath)
+        // 2. 语言包自带的
+        discoverLangDirs(context).forEach { add(File(it, "share/terminfo").absolutePath) }
+        // 3. 少数 ROM 会给系统自带一份
+        add("/system/usr/share/terminfo")
+    }.joinToString(":")
 
     fun runBash(context: Context, script: String): Result {
         val pb = buildProcessBuilder(context, script)

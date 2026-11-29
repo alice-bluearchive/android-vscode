@@ -11,7 +11,29 @@ object AssetInstaller {
         // 复制证书
         val certTarget = File(context.filesDir, "certs").apply { mkdirs() }
         copyAssetDir(context, "certs", certTarget)
-        
+
+        installTerminfo(context)
+
+        return target
+    }
+
+    /**
+     * terminfo 数据库。
+     *
+     * Termux 的 ncurses 在编译期把搜索路径写死成 `$PREFIX/share/terminfo`
+     * （即 /data/data/com.termux/files/usr/share/terminfo）。我们的包名不同，
+     * 那个路径根本不存在，于是：
+     *
+     *     $ clear
+     *     terminals database is inaccessible
+     *
+     * vim / top / less 之类全屏程序也全是同一个错。这里内置一套（40 个常用条目，
+     * 约 100 KB，来自 Termux 的 ncurses 包），装到 files/usr/share/terminfo，
+     * 再由 ShellRunner 用 TERMINFO_DIRS 指过去。
+     */
+    fun installTerminfo(context: Context): File {
+        val target = File(context.filesDir, "usr/share/terminfo").apply { mkdirs() }
+        copyAssetDir(context, "terminfo", target)
         return target
     }
 
