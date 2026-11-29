@@ -23,19 +23,20 @@ import kotlin.math.roundToInt
  *     `缩放倍率;可视比例`，例如 `1.2000;0.6800`；
  *   - 缩放写到 `document.documentElement.style.zoom`（CSS `zoom` 正是 VS Code 桌面版
  *     用的机制，字体、行高、控件一起重排，不是位图拉伸）；
- *   - 可视比例用来算出「键盘顶边在哪」，再按**输入光标的实际屏幕位置**决定把整个界面
- *     往上推多少，推到光标刚露出来为止。
+ *   - 可视比例用来算出键盘遮住了多高，**键盘一出现就把整个界面往上移同样多**，
+ *     编译区、终端、面板一视同仁（不做按光标位置的精细计算 —— 那需要页面知道
+ *     光标在屏幕上的确切位置，一旦某一层没跟上就整条链路失效）。
  *
  * ## 为什么可视高度必须由 App 给
  * 软键盘这条路前几版全错在这里：GeckoView 在桌面 viewport 模式下，
  * `window.innerHeight` 和 `visualViewport.height` 都**不随软键盘变化**，
- * 页面里怎么读都是整屏高，于是任何「按可视高度压缩」的做法都毫无效果。
+ * 页面里怎么读都是整屏高，于是任何「按可视高度重排」的做法都毫无效果。
  * 只有 App 侧能从 window 的可见 frame 算出键盘吃掉了多少，再喂进页面。
  *
  * ## 为什么是「推」而不是「压缩高度」
  * 试过把 `.monaco-workbench` 高度压到可视高度：VS Code 的终端面板不会跟着重排行数，
- * 结果下半截被裁掉，压多少就裁多少，下方还留一条空白。改成按光标位置平移则没有这些
- * 副作用 —— 布局、行数、滚动位置全都不动，只是整体挪一段距离。
+ * 结果下半截被裁掉，压多少就裁多少，下方还留一条空白。整体平移则没有这些副作用 ——
+ * 布局、行数、滚动位置全都不动，只是整体挪一段距离。
  *
  * App 侧只需要改一个几字节的文本文件，页面 0.5 秒内自动跟随：不 reload、不掉终端会话、
  * 不打断正在跑的编译。
@@ -242,12 +243,14 @@ object ZoomBridge {
     if (cached) { applyZoom(parseFloat(cached)); }
   } catch (e) {}
 
-  // ── 光标跟随 ─────────────────────────────────────────────────────────
+  // ── 键盘弹起：整体上移 ───────────────────────────────────────────────
   // ratio 由 App 提供（页面自己读不到真实可视高度）。
-  //   limit  = 键盘顶边，光标必须落在它上面
-  //   shift  = 把整个界面往上推多少，刚好让光标露出来
+  //   ratio = 键盘以上、快捷键条以上的可用高度 ÷ 整窗高度
+  //   shift = (1 - ratio) × 视口高度 → 把整个界面往上移这么多
   //
-  // 位移取「最小够用」，并且不超过键盘高度 —— 超过就会在键盘上方留一条空白。
+  // 不做「按光标位置」的精细计算：键盘一出现就整体让位，编译区、终端、面板
+  // 一视同仁。上移量正好等于被遮住的高度，所以界面底边贴在键盘（或快捷键条）
+  // 上沿，既不留白也不重叠。
   var ratio = 1;
   var lastShift = -1;
   var styleEl = null;
@@ -263,23 +266,6 @@ object ZoomBridge {
       (document.head || document.documentElement).appendChild(styleEl);
     }
     return styleEl;
-  }
-
-  // rect 空间 -> CSS px 的系数。zoom 生效时 getBoundingClientRect() 与 offsetHeight
-  // 不是同一尺度，位移必须先换算，否则放大会推过头、缩小推不动。
-  function pxScale(wb) {
-    var r = wb.getBoundingClientRect();
-    return (wb.offsetHeight > 0 && r.height > 0) ? (r.height / wb.offsetHeight) : 1;
-  }
-
-  // 输入光标所在的元素：终端里是 xterm 的隐藏 textarea（就压在光标那一格上），
-  // 编辑器里是 Monaco 的 inputarea。两者都跟着光标走，直接量它就行。
-  function cursorEl() {
-    var ae = document.activeElement;
-    if (!ae || !ae.closest) { return null; }
-    var tag = (ae.tagName || '').toLowerCase();
-    if (tag !== 'textarea' && tag !== 'input') { return null; }
-    return ae;
   }
 
   // 第二来源：万一 App 侧没测到键盘（部分 ROM 的 frame 不反映 IME），
@@ -298,54 +284,25 @@ object ZoomBridge {
     var ih = window.innerHeight || document.documentElement.clientHeight || 0;
     if (ih < 140) { return; }
 
+    // 位移直接用 CSS px：zoom 生效时 innerHeight 本身就是缩放后的布局高度，
+    // 乘出来正好等于被键盘遮住的视觉高度，不用再换算尺度。
     var eff = Math.min(ratio, vvRatio());
-    if (eff >= 0.995) {
-      if (lastShift !== 0) { layoutStyle().textContent = ''; lastShift = 0; }
-      return;
-    }
+    var shift = eff >= 0.995 ? 0 : ih * (1 - eff);
+    if (shift < 1) { shift = 0; }
 
-    var scale = pxScale(wb) || 1;
-    var wbH = wb.getBoundingClientRect().height;   // 不受位移影响
-    var limit = wbH * eff;                         // 键盘顶边（rect 空间）
-
-    var ae = cursorEl();
-    if (!ae) {
-      if (lastShift !== 0) { layoutStyle().textContent = ''; lastShift = 0; }
-      return;
-    }
-
-    // 终端先把光标滚进自己的滚动容器（.xterm-viewport），多数情况这样就够了
-    if (ae.closest('.xterm')) {
-      var r0 = ae.getBoundingClientRect();
-      var wbTop0 = wb.getBoundingClientRect().top;
-      if (r0.bottom - wbTop0 + 12 > limit) {
-        try { ae.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
-      }
-    }
-
-    // 用「相对 workbench 顶部」的高度来算 —— 位移会同时移动两者，量出来是位移无关的，
-    // 否则每轮都会把已推过的距离当成不需要推，界面就以 350ms 的节奏来回跳。
-    var r = ae.getBoundingClientRect();
-    var wbTop = wb.getBoundingClientRect().top;
-    var need = r.bottom - wbTop + 12 - limit;      // rect 空间
-    if (need < 2) { need = 0; }
-
-    // 最多推一个键盘的高度，再推就留白
-    var maxShift = wbH - limit;
-    if (need > maxShift) { need = maxShift; }
-
-    var shift = need / scale;                      // CSS px
-    if (Math.abs(shift - lastShift) < 1) { return; }
-    lastShift = shift;
-
-    layoutStyle().textContent = shift > 0.5
+    var css = shift > 0.5
       ? '.monaco-workbench{transform:translateY(-' + shift.toFixed(1) + 'px)!important;}'
       : '';
+
+    // 值没变就不写；但 VS Code 重建 DOM 时样式表可能被清掉，内容对不上要补写
+    if (Math.abs(shift - lastShift) < 1 && layoutStyle().textContent === css) { return; }
+    lastShift = shift;
+    layoutStyle().textContent = css;
   }
 
   // 调试角标：键盘弹出时截一张图就能看出卡在哪一层
   //   r  = App 给的可视比例（一直是 1.00 → App 侧没测到键盘）
-  //   dy = 为了露出光标把界面往上推了多少
+  //   dy = 界面往上移了多少
   function badge() {
     var b = document.getElementById('__tsvh');
     if (!b) {
@@ -356,11 +313,8 @@ object ZoomBridge {
         'padding:2px 5px;border-radius:4px;pointer-events:none;opacity:.8';
       (document.body || document.documentElement).appendChild(b);
     }
-    var ae = cursorEl();
-    var cy = -1;
-    if (ae) { try { cy = Math.round(ae.getBoundingClientRect().bottom); } catch (e) {} }
     b.textContent = 'r=' + ratio.toFixed(2) + ' v=' + vvRatio().toFixed(2) +
-      ' dy=' + Math.round(lastShift) + ' cy=' + cy + ' ih=' + window.innerHeight;
+      ' dy=' + Math.round(lastShift) + ' ih=' + window.innerHeight;
   }
 
   // ── 快捷键：App 把命令名写进同一个文件，这里合成事件送到终端 ──────
