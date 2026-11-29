@@ -75,6 +75,9 @@ class WebViewActivity : AppCompatActivity() {
     private var canGoBack = false
     private var hidePanelTask: Runnable? = null
 
+    /** 键盘未展开时的窗口高度基准（0 表示还没测到） */
+    private var baseWindowHeight = 0
+
     /** 本次启动刚注入了桥脚本，页面加载完要 reload 一次才吃得到 */
     private var pendingPatchReload = false
 
@@ -150,6 +153,7 @@ class WebViewActivity : AppCompatActivity() {
         // code-server 已经解压好时才可能注入；刚注入的话首屏加载完会再刷一次
         pendingPatchReload = ZoomBridge.ensurePatched(this)
         setupZoomControls()
+        setupImeWatcher()
         session.loadUri(START_URL)
     }
 
@@ -203,6 +207,43 @@ class WebViewActivity : AppCompatActivity() {
 
     private fun refreshZoomLabel() {
         tvZoomValue.text = "${ZoomBridge.percentOf(ZoomBridge.savedFactor(this))}%"
+    }
+
+    /**
+     * 软键盘监听。
+     *
+     * 布局在 manifest 里声明了 `windowSoftInputMode=adjustResize`：键盘弹出时窗口整体变矮，
+     * GeckoView 跟着变矮 → 网页 viewport 变化 → xterm 重新 fit，光标所在行自然留在可视区内。
+     * 这是「自适应光标位置」的正解，不需要去猜光标坐标。
+     *
+     * 但系统不会替我们做两件事：
+     *   1. 右下角的缩放坞会被顶到输入框正上方，直接挡住正在输入的终端行 —— 键盘一弹就收起它；
+     *   2. 少数 ROM 上 adjustResize 会退化成 pan，窗口高度不变 —— 这时只能靠 viewport 兜底。
+     *
+     * 判断依据用窗口高度（而不是 insets）：adjustResize 生效时窗口本身缩小，
+     * IME 的 inset 反而不再上报，靠 insets 判断会永远为 false。
+     */
+    private fun setupImeWatcher() {
+        val root = findViewById<View>(R.id.webRoot)
+        val dock = findViewById<View>(R.id.zoomDock)
+        root.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            val h = bottom - top
+            if (h <= 0) return@addOnLayoutChangeListener
+            if (baseWindowHeight == 0) {
+                baseWindowHeight = h
+                return@addOnLayoutChangeListener
+            }
+            // 高度被顶掉 15% 以上 → 键盘展开（分屏/旋转会重置基准值）
+            val imeShown = h < baseWindowHeight * 0.85f
+            val want = if (imeShown) View.GONE else View.VISIBLE
+            if (dock.visibility != want) dock.visibility = want
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 旋转 / 分屏 / 折叠屏形态切换后窗口基准变了，重新测量
+        baseWindowHeight = 0
     }
 
     private fun showZoomPanel() {

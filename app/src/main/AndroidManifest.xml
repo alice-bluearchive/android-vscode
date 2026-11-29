@@ -31,6 +31,7 @@
     android:name=".WebViewActivity"
     android:exported="false"
     android:hardwareAccelerated="true"
+    android:windowSoftInputMode="adjustResize"
     android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
     android:theme="@style/Theme.TermuxVSCode" />
         <activity

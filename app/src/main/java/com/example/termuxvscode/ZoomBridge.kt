@@ -75,7 +75,9 @@ object ZoomBridge {
         var changed = false
         try {
             val js = scriptFile(ctx)
-            if (!js.isFile || js.length() == 0L) {
+            // 内容不一致就重写：脚本升级（比如新增键盘跟随）能自动同步到已安装的机器，
+            // 不必等用户重装语言包或手动删文件
+            if (!js.isFile || js.readText() != BRIDGE_JS) {
                 js.writeText(BRIDGE_JS)
                 changed = true
             }
@@ -191,6 +193,22 @@ object ZoomBridge {
     };
     try { x.send(); } catch (e) { setTimeout(poll, 2000); }
   }
+
+  // ── 软键盘：窗口变矮时把光标行滚回可视区 ──────────────────────────
+  // xterm 的隐藏 textarea 就贴在光标位置，对它 scrollIntoView 会让
+  // .xterm-viewport 滚到那一行。窗口高度骤减（键盘弹出）时触发，
+  // 这样「正在输入的行」不会被键盘挡住。
+  var lastVH = window.innerHeight;
+  window.addEventListener('resize', function () {
+    var h = window.innerHeight;
+    if (h < lastVH - 60) {
+      var ae = document.activeElement;
+      if (ae && ae.closest && ae.closest('.xterm')) {
+        try { ae.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+      }
+    }
+    lastVH = h;
+  });
 
   function start() { setTimeout(poll, 350); }
   if (document.readyState === 'complete' || document.readyState === 'interactive') {

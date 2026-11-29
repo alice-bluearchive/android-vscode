@@ -96,7 +96,7 @@ object ServerManager {
                     cd ${codeServerDir.absolutePath}
                     export PASSWORD="$password"
                     export SHELL="${File(context.filesDir, "usr/bin/bash").absolutePath}"
-                    export EXTENSIONS_GALLERY='{"serviceUrl":"https://open-vsx.org/vscode/gallery","itemUrl":"https://open-vsx.org/vscode/item"}'
+                    export EXTENSIONS_GALLERY='${resolveGallery(context, onLog)}'
                     
                     node ${entryJs.absolutePath} --bind-addr 0.0.0.0:8080 --auth password --disable-workspace-trust --extensions-dir "$finalWorkspace/.vscode-extensions" "$finalWorkspace"
                 """.trimIndent()
@@ -151,6 +151,41 @@ object ServerManager {
     private fun log(msg: String, onLog: (String) -> Unit) {
         lastLog = msg
         onLog(msg)
+    }
+
+    /**
+     * 扩展市场配置。
+     *
+     * 默认走 Open VSX（code-server 的官方推荐源），但它有两个现实问题：
+     *   1. 微软独占的扩展（C/C++、C#、Pylance、Remote 系列）不在上面，搜不到也装不了；
+     *   2. CDN 在境外，国内直连经常超时 —— 表现就是「能搜到，点了下载转圈然后失败」。
+     *
+     * 允许用户覆盖：把自定义源写进 files/etc/gallery.json，格式与 EXTENSIONS_GALLERY 一致
+     *   {"serviceUrl":"...","itemUrl":"...","resourceUrlTemplate":"..."}
+     * 重启服务生效。配置文件写坏了不会导致起不来，校验不过就回退默认。
+     */
+    private fun resolveGallery(context: Context, onLog: (String) -> Unit): String {
+        val default = """{"serviceUrl":"https://open-vsx.org/vscode/gallery",""" +
+            """"itemUrl":"https://open-vsx.org/vscode/item",""" +
+            """"resourceUrlTemplate":"https://open-vsx.org/vscode/universe/{publisher}/{name}/{version}/{path}"}"""
+
+        val custom = File(context.filesDir, "etc/gallery.json")
+        if (custom.isFile) {
+            val raw = runCatching { custom.readText() }.getOrNull()?.trim()
+            if (!raw.isNullOrBlank()) {
+                val valid = runCatching {
+                    org.json.JSONObject(raw).getString("serviceUrl").isNotBlank()
+                }.getOrDefault(false)
+                if (valid) {
+                    log("扩展源：自定义（${custom.absolutePath}）", onLog)
+                    // 启动脚本里用单引号包裹，JSON 里出现单引号会把 shell 弄乱
+                    return raw.replace("'", "")
+                }
+                log("⚠️ gallery.json 缺少 serviceUrl 字段，已回退 Open VSX", onLog)
+            }
+        }
+        log("扩展源：Open VSX（微软独占扩展不在此源，可自定义 files/etc/gallery.json）", onLog)
+        return default
     }
 
     /**
