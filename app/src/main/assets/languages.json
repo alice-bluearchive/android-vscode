@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "updatedAt": "2026-11-28",
-  "note": "内置清单，同时作为远程清单的下发格式。远程依次尝试 jsDelivr、raw.githubusercontent，失败自动回退本文件。资源托管在 GitHub Release: langpack-v1",
+  "note": "内置清单，同时作为远程清单的下发格式。远程依次尝试 jsDelivr、raw.githubusercontent，失败自动回退本文件。资源托管在 GitHub Release: langpack-v1（python）、langpack-c-v1（c 工具链）",
   "languages": [
     {
       "id": "python",
@@ -17,9 +17,9 @@
       "id": "c",
       "name": "C / C++ 工具链（clang 21）",
       "version": "21.1.8",
-      "downloadUrl": "",
-      "size": 0,
-      "description": "Termux 官方 clang + lld + make + NDK 头文件，可编译运行 arm64 原生程序。压缩包约 85 MB（解压约 300 MB），未托管在线地址，请点「导入」选择 c-langpack.tar.gz",
+      "downloadUrl": "https://github.com/alice-bluearchive/android-vscode/releases/download/langpack-c-v1/c-langpack.tar.gz",
+      "size": 85339587,
+      "description": "Termux 官方 clang + lld + make + NDK 头文件，可编译运行 arm64 原生程序。压缩包 81 MB（解压约 300 MB），建议 Wi-Fi 下安装；也可点「导入」用本地文件",
       "core": false,
       "archiveType": "tar.gz"
     },

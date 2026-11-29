@@ -193,14 +193,14 @@ class LanguageStoreActivity : AppCompatActivity() {
     private fun showInstallDialog(row: LanguageAdapter.RowState) {
         val c = row.config
         if (!c.canDownload) {
-            // 没有托管地址的语言包（如 C 工具链，体积太大不适合放 Release）走本地导入：
+            // 清单里没有在线地址（例如还没发布的语言包）时，退回本地导入：
             // 直接拉起文件选择器，省得用户自己去找入口再猜目录名
             AlertDialog.Builder(this)
                 .setTitle("安装 ${c.name}")
                 .setMessage(
                     buildString {
                         appendLine("版本：${c.version}")
-                        appendLine("该语言包未托管在线地址（体积较大）。")
+                        appendLine("该语言包暂无在线下载地址。")
                         appendLine()
                         append("请选择已下载的 ${c.id}-langpack.tar.gz，将解压到 langs/${c.id}。")
                     }
@@ -226,6 +226,11 @@ class LanguageStoreActivity : AppCompatActivity() {
                 }
             )
             .setPositiveButton("下载安装") { _, _ -> startDownload(row) }
+            // 本地已有压缩包、或网络一直不通时，直接走文件导入，不用等下载
+            .setNeutralButton("从本地文件导入") { _, _ ->
+                pendingImportId = c.id
+                importLauncher.launch(arrayOf("*/*"))
+            }
             .setNegativeButton("取消", null)
             .show()
     }
