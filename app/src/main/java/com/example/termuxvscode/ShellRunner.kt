@@ -1,6 +1,7 @@
 package com.example.termuxvscode
 
 import android.content.Context
+import android.os.Build
 import com.example.termuxvscode.plugin.PluginManager
 import java.io.File
 
@@ -157,8 +158,41 @@ object ShellRunner {
         val dirs = discoverLangDirs(context)
         // 两轮拼接而不是逐个语言包交替，避免包 A 的 include/ 插到包 B 的 c++/v1 前面
         val cxx = dirs.map { File(it, "include/c++/v1") }.filter(File::isDirectory)
+        // 架构目录排在 include/ 之前：万一 include/asm 还是指错架构的旧软链，也能被盖住
+        val arch = dirs.mapNotNull { archIncludeDir(File(it, "include")) }
         val c = dirs.map { File(it, "include") }.filter(File::isDirectory)
-        return (cxx + c).map(File::getAbsolutePath).joinToString(":")
+        return (cxx + arch + c).map(File::getAbsolutePath).joinToString(":")
+    }
+
+    /**
+     * 设备 ABI 对应的 bionic 架构头目录前缀。
+     *
+     * 语言包里同时带着 aarch64 / arm / i686 / riscv64 / x86_64 五套内核 uapi 头，
+     * 只能按当前设备挑一套 —— 挑错了会直接炸在结构体定义上：
+     * riscv64 的 `asm/ptrace.h` 定义 `user_regs_struct`，aarch64 的没有，
+     * 拿错了就会和 bionic 的 `sys/user.h` 重复定义冲突。
+     */
+    private fun abiPrefixes(): List<String> = Build.SUPPORTED_ABIS.mapNotNull {
+        when (it) {
+            "arm64-v8a" -> "aarch64"
+            "armeabi-v7a", "armeabi" -> "arm"
+            "x86" -> "i686"
+            "x86_64" -> "x86_64"
+            "riscv64" -> "riscv64"
+            else -> null
+        }
+    }
+
+    /** include/ 下与当前设备 ABI 匹配的架构头目录（`include/aarch64-linux-android/` 这种） */
+    fun archIncludeDir(include: File): File? {
+        if (!include.isDirectory) return null
+        val subs = include.listFiles()
+            ?.filter { it.isDirectory && it.name.endsWith("-linux-android") }
+            ?: return null
+        for (p in abiPrefixes()) {
+            subs.firstOrNull { it.name.startsWith("$p-") }?.let { return it }
+        }
+        return null
     }
 
     /** 所有语言包的 lib/（LIBRARY_PATH） */

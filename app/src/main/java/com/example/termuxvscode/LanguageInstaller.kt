@@ -499,10 +499,15 @@ object LanguageInstaller {
      *
      * Termux 的 ndk-sysroot 里 `include/asm` 是指向 `include/aarch64-linux-android/asm`
      * 的**软链目录**，而软链在 deb 转 tar.gz 的流式转写中进不来（Windows 侧建不了 symlink），
-     * 结果包里只剩 `aarch64-linux-android/asm/`。
+     * 结果包里只剩各架构的真实目录。
      *
-     * 于是 `#include <sys/types.h>` 第 37 行就要 `#include <asm/types.h>`，直接
-     * fatal error: 'asm/types.h' file not found —— 用户看到的现象就是这样。
+     * 关键是**必须按当前设备 ABI 挑目录**：包里同时带着 aarch64 / arm / i686 / riscv64 /
+     * x86_64 五套 asm 头，随便挑一个会炸在结构体定义上 —— riscv64 的 `asm/ptrace.h`
+     * 定义了 `user_regs_struct`，aarch64 的没有，连错就会和 bionic 的 `sys/user.h`
+     * 重复定义冲突（"previous definition is here" 指向 asm/ptrace.h:14）。
+     *
+     * 旧版本曾按 listFiles() 顺序取第一个含 asm/ 的目录，可能连到 riscv64，
+     * 所以这里连「已存在但指错」的软链也一并纠正。
      *
      * 装完 / 启动服务前调一次即可，幂等，代价只是几次 stat。
      */
@@ -511,21 +516,28 @@ object LanguageInstaller {
         langsDir(context).listFiles()?.forEach { lang ->
             val inc = File(lang, "include")
             if (!inc.isDirectory) return@forEach
-            val subDirs = inc.listFiles()?.filter { it.isDirectory } ?: return@forEach
-            for (arch in subDirs) {
-                // 典型布局：include/aarch64-linux-android/asm/
-                if (!File(arch, "asm").isDirectory) continue
-                val alias = File(inc, "asm")
-                if (alias.exists()) continue
-                // 断链的旧链接先清掉再重建
-                if (isSymlink(alias)) runCatching { alias.delete() }
-                runCatching {
-                    // 用相对链接，整个 langs 目录被搬动也不会失效
-                    Os.symlink("${arch.name}/asm", alias.absolutePath)
-                    fixed++
-                    Log.i(TAG, "补 include/asm -> ${arch.name}/asm (${lang.name})")
-                }.onFailure { Log.w(TAG, "补 include/asm 失败 ${lang.name}", it) }
+            val arch = ShellRunner.archIncludeDir(inc) ?: return@forEach
+            val target = File(arch, "asm")
+            if (!target.isDirectory) return@forEach
+            val alias = File(inc, "asm")
+
+            if (isSymlink(alias)) {
+                val same = runCatching { alias.canonicalPath == target.canonicalPath }
+                    .getOrDefault(false)
+                if (same) return@forEach
+                runCatching { alias.delete() }
+                Log.w(TAG, "include/asm 指向了别的架构，重建 (${lang.name})")
+            } else if (alias.exists()) {
+                // 真实目录（某些打包方式会把软链展开成目录），内容本身就是对的，别动
+                return@forEach
             }
+
+            runCatching {
+                // 用相对链接，整个 langs 目录被搬动也不会失效
+                Os.symlink("${arch.name}/asm", alias.absolutePath)
+                fixed++
+                Log.i(TAG, "补 include/asm -> ${arch.name}/asm (${lang.name})")
+            }.onFailure { Log.w(TAG, "补 include/asm 失败 ${lang.name}", it) }
         }
         return fixed
     }
@@ -578,11 +590,11 @@ object LanguageInstaller {
             "LD_LIBRARY_PATH" to listOf(
                 libDir, context.applicationInfo.nativeLibraryDir, "/system/lib64"
             ).joinToString(":"),
-            // 顺序与 ShellRunner.buildIncludePath 必须一致：c++/v1 在前。
-            // libc++ 的 <cerrno> 等头靠 _LIBCPP_ERRNO_H 守卫确认自己那层 wrapper 被走过了，
-            // include/ 排前面会让 <errno.h> 直接命中 bionic，于是连锁 #error。
-            "CPATH" to listOf(
+            // 顺序与 ShellRunner.buildIncludePath 必须一致：
+            //   c++/v1（libc++ wrapper 必须压过 C 头）→ 架构目录（按 ABI 选）→ include
+            "CPATH" to listOfNotNull(
                 File(target, "include/c++/v1").absolutePath,
+                ShellRunner.archIncludeDir(File(target, "include"))?.absolutePath,
                 File(target, "include").absolutePath
             ).joinToString(":"),
             "LIBRARY_PATH" to libDir
