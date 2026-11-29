@@ -67,6 +67,12 @@ ANDROID_LIB_LINKS = {
     "c": ["libc.so", "libm.so", "libdl.so", "liblog.so"],
 }
 
+# 同理，deb 里的软链目录也要补。ndk-sysroot 的 include/asm 是软链，
+# 真实文件在 include/<arch>/asm 下。
+ANDROID_INCLUDE_LINKS = {
+    "c": [("asm", "aarch64-linux-android/asm")],
+}
+
 # 包里明显用不到的重量级文件，按正则裁掉（c 包 419 MB → 体积能砍掉三成）
 EXCLUDE_PATTERNS = {
     "c": [
@@ -317,6 +323,21 @@ def main():
             out.addfile(ti)
             written += 1
             print(f"   + lib/{lib} -> /system/lib64/{lib}")
+
+        # 补齐架构头软链。Termux 的 ndk-sysroot 里 include/asm 是指向
+        # include/aarch64-linux-android/asm 的软链目录，流式转写时进不来，
+        # 结果 #include <asm/types.h>（sys/types.h 第一件事）直接 fatal error。
+        for link, target in ANDROID_INCLUDE_LINKS.get(PKG_ID, []):
+            ti = tarfile.TarInfo(f"{ROOT_NAME}/include/{link}")
+            ti.type = tarfile.SYMTYPE
+            ti.linkname = target
+            ti.mode = 0o777
+            ti.uid = ti.gid = 0
+            ti.uname = ti.gname = ""
+            ti.mtime = int(time.time())
+            out.addfile(ti)
+            written += 1
+            print(f"   + include/{link} -> {target}")
 
     size = os.path.getsize(OUT)
     print(f"\n✔ 写出 {OUT}")

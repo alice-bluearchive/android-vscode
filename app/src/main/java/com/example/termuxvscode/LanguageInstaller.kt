@@ -160,7 +160,12 @@ object LanguageInstaller {
                 // 无论成败都清掉下载产物，避免占空间
                 runCatching { archive.delete() }
 
-                if (success) onLog("✅ ${config.name} 安装完成（重启服务后生效）")
+                if (success) {
+                    // 立刻补架构头软链，免得用户在终端里撞上 'asm/types.h' not found
+                    val patched = repairArchIncludes(context)
+                    if (patched > 0) onLog("已补 $patched 个架构头软链（include/asm）")
+                    onLog("✅ ${config.name} 安装完成（重启服务后生效）")
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "downloadAndInstall 失败", e)
                 reason = "安装异常：${e.message}"
@@ -490,6 +495,42 @@ object LanguageInstaller {
     data class SelfTest(val ok: Boolean, val detail: String)
 
     /**
+     * 补齐 bionic 的架构头软链。
+     *
+     * Termux 的 ndk-sysroot 里 `include/asm` 是指向 `include/aarch64-linux-android/asm`
+     * 的**软链目录**，而软链在 deb 转 tar.gz 的流式转写中进不来（Windows 侧建不了 symlink），
+     * 结果包里只剩 `aarch64-linux-android/asm/`。
+     *
+     * 于是 `#include <sys/types.h>` 第 37 行就要 `#include <asm/types.h>`，直接
+     * fatal error: 'asm/types.h' file not found —— 用户看到的现象就是这样。
+     *
+     * 装完 / 启动服务前调一次即可，幂等，代价只是几次 stat。
+     */
+    fun repairArchIncludes(context: Context): Int {
+        var fixed = 0
+        langsDir(context).listFiles()?.forEach { lang ->
+            val inc = File(lang, "include")
+            if (!inc.isDirectory) return@forEach
+            val subDirs = inc.listFiles()?.filter { it.isDirectory } ?: return@forEach
+            for (arch in subDirs) {
+                // 典型布局：include/aarch64-linux-android/asm/
+                if (!File(arch, "asm").isDirectory) continue
+                val alias = File(inc, "asm")
+                if (alias.exists()) continue
+                // 断链的旧链接先清掉再重建
+                if (isSymlink(alias)) runCatching { alias.delete() }
+                runCatching {
+                    // 用相对链接，整个 langs 目录被搬动也不会失效
+                    Os.symlink("${arch.name}/asm", alias.absolutePath)
+                    fixed++
+                    Log.i(TAG, "补 include/asm -> ${arch.name}/asm (${lang.name})")
+                }.onFailure { Log.w(TAG, "补 include/asm 失败 ${lang.name}", it) }
+            }
+        }
+        return fixed
+    }
+
+    /**
      * 装完立刻执行一次，确认「装上」等于「能用」。
      *
      * 直接用 [ProcessBuilder] 起进程而不是套一层 bash，好处是异常能落到我们自己手里：
@@ -537,7 +578,10 @@ object LanguageInstaller {
             "LD_LIBRARY_PATH" to listOf(
                 libDir, context.applicationInfo.nativeLibraryDir, "/system/lib64"
             ).joinToString(":"),
-            "CPATH" to File(target, "include").absolutePath,
+            "CPATH" to listOf(
+                File(target, "include").absolutePath,
+                File(target, "include/c++/v1").absolutePath
+            ).joinToString(":"),
             "LIBRARY_PATH" to libDir
         )
 
@@ -573,11 +617,41 @@ object LanguageInstaller {
             }
 
             val (runCode, runLog) = run(out.absolutePath)
-            if (runLog.contains("COK")) {
-                SelfTest(true, "clang $version 编译并运行 C 程序正常（arm64）")
-            } else {
-                SelfTest(false, "编译成功但执行异常（退出码 $runCode）：\n" + runLog.takeLast(500))
+            if (!runLog.contains("COK")) {
+                return SelfTest(false, "编译成功但执行异常（退出码 $runCode）：\n" + runLog.takeLast(500))
             }
+
+            // C++ 单独验一遍：实际最常踩的是 libc++ 头路径与 include/asm 软链，
+            // 光验 C 通过，用户一写 .cpp 还是会撞墙。
+            val clangxx = File(bin, "clang++")
+            if (!clangxx.isFile && !isSymlink(clangxx)) {
+                return SelfTest(true, "clang $version 编译并运行 C 正常（arm64）；bin/ 无 clang++，C++ 不可用")
+            }
+            val cppSrc = File(work, "hello.cpp")
+            cppSrc.writeText(
+                """
+                #include <iostream>
+                int main() {
+                    std::cout << "CPPOK " << (int)(sizeof(void *) * 8) << std::endl;
+                    return 0;
+                }
+                """.trimIndent() + "\n"
+            )
+            val cppOut = File(work, "hellocpp").apply { delete() }
+            val (cppCode, cppLog) = run(
+                clangxx.absolutePath, "-O0", "-o", cppOut.absolutePath, cppSrc.absolutePath
+            )
+            if (cppCode != 0 || !cppOut.isFile) {
+                return SelfTest(false, "C 正常，但 C++ 编译失败：\n" + cppLog.takeLast(700))
+            }
+            val (cppRunCode, cppRunLog) = run(cppOut.absolutePath)
+            if (!cppRunLog.contains("CPPOK")) {
+                return SelfTest(
+                    false,
+                    "C++ 编译成功但执行异常（退出码 $cppRunCode）：\n" + cppRunLog.takeLast(500)
+                )
+            }
+            SelfTest(true, "clang $version 编译并运行 C/C++ 正常（arm64，libc++ 可用）")
         } catch (e: Exception) {
             SelfTest(false, explainExecError(e))
         }
