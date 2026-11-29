@@ -106,6 +106,173 @@
             android:textStyle="bold" />
     </LinearLayout>
 
+    <!--
+        终端快捷键条：键盘弹起时才出现，固定在键盘正上方。
+        安卓软键盘没有 Esc / Tab / Ctrl / 方向键，终端里这些是刚需
+        （Ctrl+C 中断、Tab 补全、↑ 翻历史）。按键通过注入脚本合成
+        keydown / input 事件送到 xterm，不依赖系统按键分发。
+    -->
+    <HorizontalScrollView
+        android:id="@+id/keyBar"
+        android:layout_width="match_parent"
+        android:layout_height="42dp"
+        android:layout_gravity="bottom"
+        android:background="#F0181818"
+        android:fillViewport="true"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
+
+            <TextView
+                android:id="@+id/btnKeyEsc"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="esc"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeyTab"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="tab"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeyCtrlC"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="^C"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeyCtrlD"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="^D"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeyCtrlL"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="^L"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeyLeft"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="←"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeyUp"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="↑"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeyDown"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="↓"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeyRight"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="→"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeyPipe"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="|"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeyTilde"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="~"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeySlash"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="/"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/btnKeyDash"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+        android:layout_marginStart="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="-"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
     <!-- 加载失败 -->
     <LinearLayout
         android:id="@+id/errorBox"

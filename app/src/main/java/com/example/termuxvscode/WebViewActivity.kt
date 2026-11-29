@@ -157,6 +157,7 @@ class WebViewActivity : AppCompatActivity() {
         // code-server 已经解压好时才可能注入；刚注入的话首屏加载完会再刷一次
         pendingPatchReload = ZoomBridge.ensurePatched(this)
         setupZoomControls()
+        setupKeyBar()
         setupImeWatcher()
         session.loadUri(START_URL)
     }
@@ -213,6 +214,46 @@ class WebViewActivity : AppCompatActivity() {
         tvZoomValue.text = "${ZoomBridge.percentOf(ZoomBridge.savedFactor(this))}%"
     }
 
+    // ── 终端快捷键 ─────────────────────────────────────────────────────────
+
+    /**
+     * 快捷键条：安卓软键盘没有 Esc / Tab / Ctrl / 方向键，终端里这些是刚需。
+     *
+     * 按键不走系统按键分发（GeckoView 那条路收不到），而是把一个命令名写进
+     * [ZoomBridge] 的轮询文件，由页面里的注入脚本合成 keydown / input 事件送到
+     * 当前聚焦的终端 —— 和缩放、键盘适配共用同一条已经验证可用的通道。
+     */
+    private fun setupKeyBar() {
+        val map = mapOf(
+            R.id.btnKeyEsc to "esc",
+            R.id.btnKeyTab to "tab",
+            R.id.btnKeyCtrlC to "ctrlc",
+            R.id.btnKeyCtrlD to "ctrld",
+            R.id.btnKeyCtrlL to "ctrll",
+            R.id.btnKeyLeft to "left",
+            R.id.btnKeyUp to "up",
+            R.id.btnKeyDown to "down",
+            R.id.btnKeyRight to "right",
+            R.id.btnKeyPipe to "pipe",
+            R.id.btnKeyTilde to "tilde",
+            R.id.btnKeySlash to "slash",
+            R.id.btnKeyDash to "dash"
+        )
+        map.forEach { (id, cmd) ->
+            findViewById<View>(id).setOnClickListener {
+                ZoomBridge.sendCommand(this, cmd)
+                geckoView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+        }
+    }
+
+    /** 快捷键条高度（px）。布局里写死 42dp，视图还没量到时用这个兜底 */
+    private fun keyBarHeightPx(): Int {
+        val bar = findViewById<View>(R.id.keyBar)
+        return if (bar.height > 0) bar.height
+        else (42 * resources.displayMetrics.density).toInt()
+    }
+
     /**
      * 软键盘处理：只负责**测量**，把「可视高度占整窗的比例」交给页面。
      *
@@ -229,11 +270,15 @@ class WebViewActivity : AppCompatActivity() {
      * 两种 ROM 行为都要照顾：
      *   - 键盘浮在窗口上方（adjustPan / 窗口不变）→ 用 frame 差算；
      *   - 窗口真的被顶矮 → 用 View 高度差算。这时 Gecko 已经拿到更小的 viewport，
-     *     页面自己会重排，就不能再让 JS 压一次（否则界面会只剩一条）。
+     *     页面自己会重排，只需要再让出快捷键条那一条的高度。
+     *
+     * 快捷键条要贴在键盘正上方，所以「可用高度」还要再减掉它自己 —— 否则页面
+     * 会把内容排到条子底下去。
      */
     private fun setupImeWatcher() {
         val root = findViewById<View>(R.id.webRoot)
         val dock = findViewById<View>(R.id.zoomDock)
+        val keyBar = findViewById<View>(R.id.keyBar)
         val frame = Rect()
 
         val evaluate = Runnable {
@@ -255,11 +300,22 @@ class WebViewActivity : AppCompatActivity() {
             val imeShown = covered > base * 0.15f
             val windowHandled = byWindow > base * 0.15f
 
-            val ratio = when {
-                !imeShown -> 1f
-                windowHandled -> 1f
-                else -> ((base - covered).toFloat() / base).coerceIn(0.2f, 0.95f)
+            // 快捷键条：跟键盘一起出现，并贴到键盘上沿
+            if (keyBar.visibility != (if (imeShown) View.VISIBLE else View.GONE)) {
+                keyBar.visibility = if (imeShown) View.VISIBLE else View.GONE
             }
+            // 键盘浮在窗口上时要自己让开；窗口被顶矮时条子本来就在键盘上方
+            val barShift = if (imeShown && !windowHandled) -covered.toFloat() else 0f
+            if (keyBar.translationY != barShift) keyBar.translationY = barShift
+
+            // 页面可用高度 = 键盘以上、快捷键条以上那一段
+            val barH = if (imeShown) keyBarHeightPx() else 0
+            val usable = when {
+                !imeShown -> rootH
+                windowHandled -> rootH - barH
+                else -> (base - covered) - barH
+            }.coerceAtLeast(rootH / 5)
+            val ratio = (usable.toFloat() / rootH).coerceIn(0.2f, 1f)
             ZoomBridge.setVisibleRatio(this, ratio)
 
             // 缩放坞会被顶到输入行正上方，键盘一弹就收起

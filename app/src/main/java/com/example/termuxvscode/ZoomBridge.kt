@@ -176,8 +176,33 @@ object ZoomBridge {
     /** 页面读不到文件时，用来判断「是不是根本没轮到 App 传值」 */
     fun currentVisibleRatio(): Float = viewRatio
 
+    // ── 快捷键命令 ─────────────────────────────────────────────────────────
+
+    /**
+     * 待执行命令队列，每项形如 `序号 命令名`。
+     *
+     * 用队列而不是「最后一次命令」：连点方向键时 250ms 一轮的轮询会漏掉中间几次，
+     * 队列 + 单调递增的序号让页面能一次把新命令全执行掉，还不重复执行。
+     */
+    private val pending = ArrayList<String>()
+    private var cmdSeq = 0
+
+    /** 把一条按键命令送给页面（页面侧合成 keydown / input 事件给终端） */
+    fun sendCommand(ctx: Context, cmd: String) {
+        synchronized(pending) {
+            cmdSeq++
+            pending.add("$cmdSeq $cmd")
+            while (pending.size > 24) pending.removeAt(0)
+        }
+        if (!isAvailable(ctx)) return
+        writeValue(ctx, savedFactor(ctx), viewRatio)
+    }
+
     private fun writeValue(ctx: Context, factor: Float, ratio: Float) {
-        runCatching { valueFile(ctx).writeText(fmt(factor) + ";" + fmt(ratio)) }
+        val sb = StringBuilder()
+        sb.append(fmt(factor)).append(';').append(fmt(ratio))
+        synchronized(pending) { pending.forEach { sb.append('\n').append(it) } }
+        runCatching { valueFile(ctx).writeText(sb.toString()) }
             .onFailure { Log.w(TAG, "写显示参数失败", it) }
     }
 
@@ -338,11 +363,83 @@ object ZoomBridge {
       ' dy=' + Math.round(lastShift) + ' cy=' + cy + ' ih=' + window.innerHeight;
   }
 
+  // ── 快捷键：App 把命令名写进同一个文件，这里合成事件送到终端 ──────
+  // 安卓软键盘没有 Esc / Tab / Ctrl / 方向键，终端里这些是刚需。
+  // GeckoView 那条「送按键进内核」的路走不通，但页面里自己造事件是可靠的：
+  // 控制键走 keydown（xterm 的 _keyDown 不看 isTrusted），
+  // 可见字符走 input 事件（xterm 读 textarea.value）。
+  function termTextarea() {
+    var f = document.querySelector('.xterm.focus .xterm-helper-textarea');
+    return f || document.querySelector('.xterm-helper-textarea');
+  }
+
+  var KEYS = {
+    esc:   ['Escape', 'Escape', 27, false],
+    tab:   ['Tab', 'Tab', 9, false],
+    up:    ['ArrowUp', 'ArrowUp', 38, false],
+    down:  ['ArrowDown', 'ArrowDown', 40, false],
+    left:  ['ArrowLeft', 'ArrowLeft', 37, false],
+    right: ['ArrowRight', 'ArrowRight', 39, false],
+    ctrlc: ['c', 'KeyC', 67, true],
+    ctrld: ['d', 'KeyD', 68, true],
+    ctrll: ['l', 'KeyL', 76, true],
+    ctrlz: ['z', 'KeyZ', 90, true]
+  };
+  var TEXT = { pipe: '|', tilde: '~', slash: '/', dash: '-', underscore: '_' };
+
+  function runCmd(name) {
+    var t = termTextarea();
+    if (!t) { return; }
+    try { t.focus(); } catch (e) {}
+    var k = KEYS[name];
+    if (k) {
+      var opt = {
+        key: k[0], code: k[1], keyCode: k[2], which: k[2],
+        ctrlKey: k[3], bubbles: true, cancelable: true
+      };
+      try { t.dispatchEvent(new KeyboardEvent('keydown', opt)); } catch (e) {}
+      try { t.dispatchEvent(new KeyboardEvent('keyup', opt)); } catch (e) {}
+      return;
+    }
+    var ch = TEXT[name];
+    if (ch === undefined) { return; }
+    try {
+      t.value = ch;
+      t.dispatchEvent(new InputEvent('input', {
+        data: ch, inputType: 'insertText', bubbles: true
+      }));
+      t.value = '';
+    } catch (e) {}
+  }
+
+  // ── 终端：双击才输入 ─────────────────────────────────────────────────
+  // 单击只是看输出，不该把键盘弹出来（一弹画面就变）。判据用 App 给的可视比例：
+  // ratio ≈ 1 就是键盘收起。键盘已经开着时单击照常，不然改不了光标位置。
+  var lastTap = 0;
+  document.addEventListener('pointerdown', function (ev) {
+    var t = ev.target;
+    if (!t || !t.closest || !t.closest('.xterm')) { return; }
+    var now = Date.now();
+    if (now - lastTap < 380) {
+      lastTap = 0;
+      var ta = termTextarea();          // 双击 → 明确拿到焦点，键盘弹起
+      if (ta) { try { ta.focus(); } catch (e) {} }
+      return;
+    }
+    lastTap = now;
+    if (ratio < 0.995) { return; }      // 键盘已经开着，正常交互
+    setTimeout(function () {
+      var ae = document.activeElement;
+      if (ae && ae.closest && ae.closest('.xterm')) { try { ae.blur(); } catch (e) {} }
+    }, 0);
+  }, true);
+
   // ── 取值轮询 ─────────────────────────────────────────────────────────
   var el = document.currentScript;
   var base = (el && el.src) ? el.src.replace(/[^\/]*${'$'}/, '') : '/static/out/';
   var url = base + '__tszoom.txt';
   var miss = 0;
+  var lastSeq = 0;
 
   function poll() {
     var x = new XMLHttpRequest();
@@ -351,15 +448,28 @@ object ZoomBridge {
     x.onload = function () {
       miss = 0;
       if (x.status === 200) {
-        var parts = String(x.responseText || '').trim().split(';');
-        var z = parseFloat(parts[0]);
+        var lines = String(x.responseText || '').split('\n');
+        var head = lines[0].trim().split(';');
+        var z = parseFloat(head[0]);
         if (isFinite(z)) { applyZoom(z); }
-        var r = parseFloat(parts[1]);
+        var r = parseFloat(head[1]);
         if (isFinite(r)) { ratio = Math.max(0.15, Math.min(1, r)); }
+
+        for (var i = 1; i < lines.length; i++) {
+          var line = lines[i].trim();
+          if (!line) { continue; }
+          var sp = line.indexOf(' ');
+          if (sp < 0) { continue; }
+          var seq = parseInt(line.slice(0, sp), 10);
+          if (!isFinite(seq) || seq <= lastSeq) { continue; }
+          lastSeq = seq;
+          runCmd(line.slice(sp + 1).trim());
+        }
+
         applyLayout();
         badge();
       }
-      setTimeout(poll, 500);
+      setTimeout(poll, 220);            // 按键手感优先，本地请求代价可忽略
     };
     x.onerror = x.ontimeout = function () {
       miss = Math.min(miss + 1, 8);
