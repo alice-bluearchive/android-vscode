@@ -24,8 +24,8 @@ android {
          * 代价是不能用 MANAGE_EXTERNAL_STORAGE，共享存储改走 legacy + WRITE_EXTERNAL_STORAGE。
          */
         targetSdk = 28
-        versionCode = 19
-        versionName = "2.3.9"
+        versionCode = 20
+        versionName = "2.4.0"
 
         // 只保留 arm64-v8a：GeckoView 是体积大户，单架构可省下约 3/4 的 .so 体积
         ndk {
@@ -56,7 +56,7 @@ android {
 
     androidResources {
         // CS.pkg 是压缩包、vsix 本身也是 zip，再压缩一次毫无意义且极慢，直接 store
-        noCompress += listOf("pkg", "vsix")
+        noCompress += listOf("pkg", "vsix", "xz")
     }
 
     lint {
@@ -80,6 +80,10 @@ dependencies {
 
     // 语言包市场列表
     implementation("androidx.recyclerview:recyclerview:1.3.2")
+
+    // 内核包 CS.pkg 用 xz 压缩（约 200 MB -> 100 MB），Android 没有内置 xz 解码器，
+    // 这个库只有 ~300 KB，纯 Java，用来喂给系统 tar
+    implementation("org.tukaani:xz:1.9")
 
     // ── Mozilla GeckoView（Firefox 内核）────────────────────────────────────
     // 采用 arm64-v8a 架构专属产物，APK 只含 arm64 的 libxul.so 等，

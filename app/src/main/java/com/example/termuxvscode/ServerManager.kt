@@ -9,6 +9,12 @@ import java.util.Collections
 import kotlin.concurrent.thread
 
 object ServerManager {
+    /** 内核包资源名（xz 压缩的 tar） */
+    private const val ASSET_KERNEL = "CS.pkg.xz"
+
+    /** 内核内容版本戳：只有改这个值才会触发重新解压，避免升级时白解 500 MB */
+    private const val KERNEL_REV = "code-server-4.145.2-xz"
+
     private var process: Process? = null
     var isRunning = false
         private set
@@ -44,37 +50,49 @@ object ServerManager {
                 // 那个存根只有 4.6 KB，内部 rpath 仍指向 /data/data/com.termux/files/usr/lib，
                 // 永远不可能加载成功，反而会把真实的 python3 覆盖掉，故已删除。
 
-                log("2. 准备检查并解压 CS.pkg...", onLog)
-                val pkgFile = File(context.filesDir, "CS.pkg")
-                
-                var assetLength = 0L
-                try {
-                    context.assets.openFd("CS.pkg").use { fd ->
-                        assetLength = fd.length
-                    }
-                } catch (e: Exception) {
-                    error("读取 CS.pkg 大小失败: ${e.message}", onError)
-                    return@thread
-                }
-
-                var needExtract = false
-                if (!pkgFile.exists() || pkgFile.length() != assetLength) {
-                    log("发现新的 CS.pkg，正在复制到私有目录...", onLog)
-                    context.assets.open("CS.pkg").use { input ->
-                        pkgFile.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    needExtract = true
-                }
-
+                log("2. 准备检查内核包...", onLog)
+                // 内核包改用 xz：tar.gz 200 MB -> xz 125 MB，APK 直接少 67 MB。
+                // 旧版本是 files/CS.pkg（gzip），解压成功后会清掉。
                 val codeServerDir = File(context.filesDir, "code-server")
-                if (needExtract || !codeServerDir.exists() || codeServerDir.listFiles()?.isEmpty() == true) {
-                    log("正在清空旧文件并重新解压...", onLog)
+                val revFile = File(codeServerDir, ".kernel-rev")
+                val rev = runCatching { revFile.readText().trim() }.getOrDefault("")
+                val hasContent = codeServerDir.isDirectory &&
+                    (codeServerDir.listFiles()?.isNotEmpty() == true)
+
+                // 目录能用、且没有「换了内核版本」的标记，就不重新解压 ——
+                // 老用户升级上来目录本来就在，白解 500 MB 纯属浪费。
+                val needExtract = !hasContent || (rev.isNotEmpty() && rev != KERNEL_REV)
+
+                if (!needExtract) {
+                    log("内核已就绪，跳过解压", onLog)
+                } else {
+                    val pkgFile = File(context.filesDir, ASSET_KERNEL)
+                    var assetLength = 0L
+                    try {
+                        context.assets.openFd(ASSET_KERNEL).use { fd -> assetLength = fd.length }
+                    } catch (e: Exception) {
+                        error("读取内核包失败: ${e.message}", onError)
+                        return@thread
+                    }
+
+                    if (!pkgFile.exists() || pkgFile.length() != assetLength) {
+                        log("正在复制内核包到私有目录...", onLog)
+                        context.assets.open(ASSET_KERNEL).use { input ->
+                            pkgFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                    }
+
+                    log("正在解压内核（展开后约 500 MB，请稍候）...", onLog)
                     codeServerDir.deleteRecursively()
                     codeServerDir.mkdirs()
-                    
-                    val untar = ShellRunner.runBash(context, "tar -xzf ${pkgFile.absolutePath} -C ${codeServerDir.absolutePath} || true")
-                    if (untar.exitCode != 0) {
+
+                    val code = extractKernel(context, pkgFile, codeServerDir, onLog)
+                    if (code != 0) {
                         log("警告：解压可能有部分硬链接失败，检查是否影响运行", onLog)
+                    } else {
+                        runCatching { revFile.writeText(KERNEL_REV) }
+                        // 旧的 gzip 内核包（200 MB）已经没用了
+                        runCatching { File(context.filesDir, "CS.pkg").takeIf { it.isFile }?.delete() }
                     }
                 }
 
@@ -161,6 +179,50 @@ object ServerManager {
     private fun log(msg: String, onLog: (String) -> Unit) {
         lastLog = msg
         onLog(msg)
+    }
+
+    /**
+     * 解压内核包，返回 tar 的退出码。
+     *
+     * 包体是 tar，xz / gzip 两种格式都支持。Android 没有 xz 命令，所以先用 Java 的
+     * XZInputStream 还原成 tar，再交给系统 tar 展开 —— 符号链接、硬链接、权限位都由
+     * tar 自己处理，比手写 tar 解析可靠得多。
+     *
+     * 临时 tar 落在 files/ 而不是 cache/：cache 可能被系统在低存储时清掉，
+     * 而这时正好是解压到一半。解压结束立即删除。
+     */
+    private fun extractKernel(
+        context: Context,
+        pkgFile: File,
+        dest: File,
+        onLog: (String) -> Unit
+    ): Int {
+        if (!pkgFile.name.endsWith(".xz")) {
+            return ShellRunner.runBash(
+                context,
+                "tar -xzf ${pkgFile.absolutePath} -C ${dest.absolutePath} || true"
+            ).exitCode
+        }
+
+        val tmpTar = File(context.filesDir, "kernel.tmp.tar")
+        return try {
+            log("正在解压 xz...", onLog)
+            org.tukaani.xz.XZInputStream(pkgFile.inputStream().buffered()).use { input ->
+                tmpTar.outputStream().buffered().use { output ->
+                    input.copyTo(output, 1 shl 20)
+                }
+            }
+            ShellRunner.runBash(
+                context,
+                "tar -xf ${tmpTar.absolutePath} -C ${dest.absolutePath} || true"
+            ).exitCode
+        } catch (t: Throwable) {
+            Log.e("ServerManager", "内核包解压失败", t)
+            log("❌ 内核包解压失败：${t.message}", onLog)
+            -1
+        } finally {
+            tmpTar.delete()
+        }
     }
 
     /**
