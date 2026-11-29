@@ -4,7 +4,9 @@ import android.content.Context
 import android.os.Bundle
 import android.util.Log
 import android.view.HapticFeedbackConstants
+import android.graphics.Rect
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
@@ -210,31 +212,45 @@ class WebViewActivity : AppCompatActivity() {
     }
 
     /**
-     * 软键盘监听。
+     * 软键盘处理。
      *
-     * 布局在 manifest 里声明了 `windowSoftInputMode=adjustResize`：键盘弹出时窗口整体变矮，
-     * GeckoView 跟着变矮 → 网页 viewport 变化 → xterm 重新 fit，光标所在行自然留在可视区内。
-     * 这是「自适应光标位置」的正解，不需要去猜光标坐标。
+     * 只靠 manifest 的 `windowSoftInputMode=adjustResize` 不够 —— 实测在某些机器上
+     * 窗口根本没缩小（GeckoView 会把 window insets 消费掉，系统的 resize 就不生效了），
+     * 页面仍按整屏高度布局，结果键盘只是把终端面板和状态栏「盖」到了屏幕外。
      *
-     * 但系统不会替我们做两件事：
-     *   1. 右下角的缩放坞会被顶到输入框正上方，直接挡住正在输入的终端行 —— 键盘一弹就收起它；
-     *   2. 少数 ROM 上 adjustResize 会退化成 pan，窗口高度不变 —— 这时只能靠 viewport 兜底。
+     * 所以这里自己做：用 getWindowVisibleDisplayFrame 算出真正可见的高度，
+     * 直接把 GeckoView 的 layoutParams.height 压到那个值。Gecko 收到 onSizeChanged
+     * 会重新布局页面，viewport 变矮 → VS Code 重排 → 面板和状态栏回到可视区。
      *
-     * 判断依据用窗口高度（而不是 insets）：adjustResize 生效时窗口本身缩小，
-     * IME 的 inset 反而不再上报，靠 insets 判断会永远为 false。
+     * 判断键盘是否弹出用「可见高度 vs 初始窗口高度」，不用 insets：adjustResize 真的
+     * 生效时窗口本身缩小，IME inset 反而不再上报，靠 insets 判断永远是 false。
      */
     private fun setupImeWatcher() {
         val root = findViewById<View>(R.id.webRoot)
         val dock = findViewById<View>(R.id.zoomDock)
-        root.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
-            val h = bottom - top
-            if (h <= 0) return@addOnLayoutChangeListener
+        val frame = Rect()
+
+        root.viewTreeObserver.addOnGlobalLayoutListener {
+            root.getWindowVisibleDisplayFrame(frame)
+            val visible = frame.height()
+            if (visible <= 0) return@addOnGlobalLayoutListener
+
             if (baseWindowHeight == 0) {
-                baseWindowHeight = h
-                return@addOnLayoutChangeListener
+                baseWindowHeight = root.height
+                if (baseWindowHeight <= 0) return@addOnGlobalLayoutListener
             }
-            // 高度被顶掉 15% 以上 → 键盘展开（分屏/旋转会重置基准值）
-            val imeShown = h < baseWindowHeight * 0.85f
+
+            // 可见高度少掉 15% 以上就认为键盘展开了
+            val imeShown = visible < baseWindowHeight * 0.85f
+            val target = if (imeShown) visible else ViewGroup.LayoutParams.MATCH_PARENT
+            val lp = geckoView.layoutParams
+            if (lp.height != target) {
+                lp.height = target
+                geckoView.layoutParams = lp
+                geckoView.requestLayout()
+            }
+
+            // 缩放坞会被顶到输入行正上方，键盘一弹就收起
             val want = if (imeShown) View.GONE else View.VISIBLE
             if (dock.visibility != want) dock.visibility = want
         }
