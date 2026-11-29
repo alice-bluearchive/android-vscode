@@ -578,9 +578,12 @@ object LanguageInstaller {
             "LD_LIBRARY_PATH" to listOf(
                 libDir, context.applicationInfo.nativeLibraryDir, "/system/lib64"
             ).joinToString(":"),
+            // 顺序与 ShellRunner.buildIncludePath 必须一致：c++/v1 在前。
+            // libc++ 的 <cerrno> 等头靠 _LIBCPP_ERRNO_H 守卫确认自己那层 wrapper 被走过了，
+            // include/ 排前面会让 <errno.h> 直接命中 bionic，于是连锁 #error。
             "CPATH" to listOf(
-                File(target, "include").absolutePath,
-                File(target, "include/c++/v1").absolutePath
+                File(target, "include/c++/v1").absolutePath,
+                File(target, "include").absolutePath
             ).joinToString(":"),
             "LIBRARY_PATH" to libDir
         )
@@ -628,11 +631,32 @@ object LanguageInstaller {
                 return SelfTest(true, "clang $version 编译并运行 C 正常（arm64）；bin/ 无 clang++，C++ 不可用")
             }
             val cppSrc = File(work, "hello.cpp")
+            // 头文件故意铺开：libc++ 的每个 C 头（cstdio/cstring/cerrno…）都要回落到
+            // bionic 的真身，只验 <iostream> 覆盖不到这条最容易踩的链路。
             cppSrc.writeText(
                 """
                 #include <iostream>
+                #include <sstream>
+                #include <string>
+                #include <vector>
+                #include <map>
+                #include <memory>
+                #include <algorithm>
+                #include <cstdio>
+                #include <cstring>
+                #include <cerrno>
                 int main() {
-                    std::cout << "CPPOK " << (int)(sizeof(void *) * 8) << std::endl;
+                    std::vector<std::string> v{"b", "a"};
+                    std::sort(v.begin(), v.end());
+                    std::map<std::string, int> m;
+                    m["x"] = 1;
+                    auto p = std::make_unique<int>(7);
+                    errno = 0;
+                    std::ostringstream os;
+                    os << "CPPOK " << (int)(sizeof(void *) * 8) << " "
+                       << v.front() << m["x"] << *p << errno
+                       << std::strlen("abc");
+                    std::cout << os.str() << std::endl;
                     return 0;
                 }
                 """.trimIndent() + "\n"

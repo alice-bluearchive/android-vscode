@@ -138,18 +138,28 @@ object ShellRunner {
     /**
      * 所有语言包的 include/（CPATH）。
      *
-     * 除了 `include/` 本身，还要带上 `include/c++/v1` —— Termux 的 clang 把标准库头文件
-     * 放在 libc++ 的 v1 目录下，而 CPATH 的语义是「在这里按名字直接找 <iostream>」，
-     * 只给 `include/` 的话 `#include <iostream>` 一定 fatal error: file not found。
+     * **顺序是语义的一部分，不能随手调换：`include/c++/v1` 必须排在 `include/` 之前。**
+     *
+     * libc++ 把每个 C 头都包了一层同名 wrapper（`include/c++/v1/errno.h`、`stdio.h`…），
+     * wrapper 用 `_LIBCPP_ERRNO_H` 这类守卫标记自己已被包含，再 `#include_next` 回落到
+     * bionic 的真身。`<cerrno>` 之类的头会检查这个守卫：
+     *
+     *     #ifndef _LIBCPP_ERRNO_H
+     *     #   error <cerrno> tried including <errno.h> but didn't find libc++'s <errno.h> ...
+     *
+     * 一旦 `include/` 排在前面，`<errno.h>` 直接命中 bionic 版本，守卫永远不成立，
+     * `#include <iostream>` 就会连锁报出十个 `#error`。
+     *
+     * 同时 libc++ 的 `__config` 把 C++ 专属内容全包在 `#ifdef __cplusplus` 里，C 模式下
+     * 这些 wrapper 退化成纯 `#include_next`，所以前置对 `clang hello.c` 没有副作用。
      */
-    fun buildIncludePath(context: Context): String =
-        discoverLangDirs(context)
-            .flatMap { dir ->
-                listOf("include", "include/c++/v1").map { File(dir, it) }
-            }
-            .filter(File::isDirectory)
-            .map(File::getAbsolutePath)
-            .joinToString(":")
+    fun buildIncludePath(context: Context): String {
+        val dirs = discoverLangDirs(context)
+        // 两轮拼接而不是逐个语言包交替，避免包 A 的 include/ 插到包 B 的 c++/v1 前面
+        val cxx = dirs.map { File(it, "include/c++/v1") }.filter(File::isDirectory)
+        val c = dirs.map { File(it, "include") }.filter(File::isDirectory)
+        return (cxx + c).map(File::getAbsolutePath).joinToString(":")
+    }
 
     /** 所有语言包的 lib/（LIBRARY_PATH） */
     fun buildLibraryPath(context: Context): String =
