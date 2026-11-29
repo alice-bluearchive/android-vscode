@@ -92,6 +92,16 @@ object ServerManager {
                 log("4. 启动 Node 进程 (HTTP)...", onLog)
                 val finalWorkspace = prepareWorkspace(context, workspace, onLog)
 
+                // 内置扩展：Open VSX 装不上/下载慢的那些，打进 APK 直接铺到扩展目录。
+                // 幂等，已装过的只是几次 stat。
+                runCatching {
+                    ExtensionInstaller.installBuiltins(
+                        context,
+                        File(finalWorkspace, ".vscode-extensions"),
+                        onLog
+                    )
+                }.onFailure { Log.w("ServerManager", "内置扩展安装失败", it) }
+
                 val startScript = """
                     cd ${codeServerDir.absolutePath}
                     export PASSWORD="$password"

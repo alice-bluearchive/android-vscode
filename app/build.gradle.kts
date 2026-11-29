@@ -24,8 +24,8 @@ android {
          * 代价是不能用 MANAGE_EXTERNAL_STORAGE，共享存储改走 legacy + WRITE_EXTERNAL_STORAGE。
          */
         targetSdk = 28
-        versionCode = 18
-        versionName = "2.3.8"
+        versionCode = 19
+        versionName = "2.3.9"
 
         // 只保留 arm64-v8a：GeckoView 是体积大户，单架构可省下约 3/4 的 .so 体积
         ndk {
@@ -55,8 +55,8 @@ android {
     }
 
     androidResources {
-        // CS.pkg 是压缩包，再压缩一次毫无意义且极慢，直接 store
-        noCompress += listOf("pkg")
+        // CS.pkg 是压缩包、vsix 本身也是 zip，再压缩一次毫无意义且极慢，直接 store
+        noCompress += listOf("pkg", "vsix")
     }
 
     lint {
