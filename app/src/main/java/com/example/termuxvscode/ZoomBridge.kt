@@ -246,11 +246,10 @@ object ZoomBridge {
   // ── 键盘弹起：整体上移 ───────────────────────────────────────────────
   // ratio 由 App 提供（页面自己读不到真实可视高度）。
   //   ratio = 键盘以上、快捷键条以上的可用高度 ÷ 整窗高度
-  //   shift = (1 - ratio) × 视口高度 → 把整个界面往上移这么多
   //
   // 不做「按光标位置」的精细计算：键盘一出现就整体让位，编译区、终端、面板
-  // 一视同仁。上移量正好等于被遮住的高度，所以界面底边贴在键盘（或快捷键条）
-  // 上沿，既不留白也不重叠。
+  // 一视同仁。上移量用闭环方式算 —— 量出页面底边现在在哪，让它落在
+  // 「键盘顶边（有快捷键条时是条子上沿）」上，所以底边一定对齐，不留白不重叠。
   var ratio = 1;
   var lastShift = -1;
   var styleEl = null;
@@ -278,22 +277,41 @@ object ZoomBridge {
     return Math.max(0.15, Math.min(1, vv.height / ih));
   }
 
+  // rect 空间 -> CSS px 的系数。zoom 生效时 getBoundingClientRect() 与 offsetHeight
+  // 不是同一尺度。
+  function pxScale(wb) {
+    var r = wb.getBoundingClientRect();
+    return (wb.offsetHeight > 0 && r.height > 0) ? (r.height / wb.offsetHeight) : 1;
+  }
+
+  function cssFor(s) {
+    return s > 0.5
+      ? '.monaco-workbench{transform:translateY(-' + s.toFixed(1) + 'px)!important;}'
+      : '';
+  }
+
   function applyLayout() {
     var wb = wbEl();
     if (!wb) { return; }
     var ih = window.innerHeight || document.documentElement.clientHeight || 0;
     if (ih < 140) { return; }
 
-    // 位移直接用 CSS px：zoom 生效时 innerHeight 本身就是缩放后的布局高度，
-    // 乘出来正好等于被键盘遮住的视觉高度，不用再换算尺度。
     var eff = Math.min(ratio, vvRatio());
-    var shift = eff >= 0.995 ? 0 : ih * (1 - eff);
-    if (shift < 1) { shift = 0; }
+    var shift = 0;
 
-    var css = shift > 0.5
-      ? '.monaco-workbench{transform:translateY(-' + shift.toFixed(1) + 'px)!important;}'
-      : '';
+    if (eff < 0.995) {
+      // 闭环：先量出页面底边现在在哪，还原成「没位移时」的位置，再让它正好落到
+      // 键盘（或快捷键条）上沿。不依赖「innerHeight 一定等于窗口高度」这种假设 ——
+      // 差几个像素也能自己修回来，状态栏不会被条子压住。
+      var scale = pxScale(wb) || 1;
+      var bottomNow = wb.getBoundingClientRect().bottom / scale;   // 含当前位移
+      var applied = layoutStyle().textContent.indexOf('translateY') >= 0 ? lastShift : 0;
+      var baseBottom = bottomNow + Math.max(0, applied);           // 还原成无位移
+      shift = baseBottom - ih * eff;
+      if (shift < 1) { shift = 0; }
+    }
 
+    var css = cssFor(shift);
     // 值没变就不写；但 VS Code 重建 DOM 时样式表可能被清掉，内容对不上要补写
     if (Math.abs(shift - lastShift) < 1 && layoutStyle().textContent === css) { return; }
     lastShift = shift;
@@ -302,6 +320,7 @@ object ZoomBridge {
 
   // 调试角标：键盘弹出时截一张图就能看出卡在哪一层
   //   r  = App 给的可视比例（一直是 1.00 → App 侧没测到键盘）
+  //   v  = visualViewport 的第二来源
   //   dy = 界面往上移了多少
   function badge() {
     var b = document.getElementById('__tsvh');
