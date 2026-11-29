@@ -1,43 +1,35 @@
 package com.example.termuxvscode
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Bundle
-import android.os.SystemClock
 import android.util.Log
 import android.view.HapticFeedbackConstants
-import android.view.KeyEvent
 import android.view.View
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
-import org.json.JSONObject
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
-import java.io.File
-import kotlin.math.ln
-import kotlin.math.pow
-import kotlin.math.roundToInt
 
 /**
  * 内置浏览器：Mozilla GeckoView（Firefox 内核）加载本地 code-server。
  *
- * 缩放策略：**用 code-server 自己的缩放**。
- *   GeckoView 153 既没有 evaluateJS 也没有 setPageZoom，任何「注入式」缩放都不可靠
- *   （之前 WebExtension 桥接 + 整页缩放的尝试都已失败并回滚）。
- *   这里改为把 Ctrl+= / Ctrl+- / Ctrl+0 直接送进内核：
- *     session.textInput.onKeyDown(keyCode, KeyEvent(meta=CTRL))
- *   VS Code 的 workbench.action.zoomIn / zoomOut / zoomReset 收到后自己改
- *   window.zoomLevel，于是字体、行高、控件一起变大，是「真正的编辑器缩放」，
- *   而不是把整个页面像素级拉伸（那样只会更糊）。
- *   外接实体键盘时同理：Ctrl+= 由 GeckoView 正常转发给网页。
+ * 缩放策略见 [ZoomBridge]：在 code-server 的 workbench.html 里注入同源脚本，轮询一个
+ * 文本文件后把值写到 `document.documentElement.style.zoom`。
  *
- * 兜底：若某些 ROM 上按键没被消费，长按中间的百分比可走
- *   「写入 window.zoomLevel + 重载页面」这条路，两条腿走路。
+ * 之前试过的两条路都不通，记录在此免得再走：
+ *   1. GeckoView 153 没有 evaluateJS / setPageZoom / setDisplayDensityOverride，
+ *      也没有可用的 WebExtension 桥（实测不通），从外部改页面这条路是死的；
+ *   2. 把 Ctrl+= / Ctrl+- 通过 `session.textInput.onKeyDown` 送进内核 —— 按键能不能进去先不说，
+ *      code-server 跑的是 VS Code **Web** 版，`workbench.action.zoomIn` 在浏览器环境里
+ *      只改内部状态，真正落到界面上的 `webFrame.setZoomLevel` 只有 Electron 才有。
+ *      所以即便按键送达，界面也不会变。
+ *
+ * CSS `zoom` 才是 VS Code 桌面版真正用的缩放机制，字体、行高、控件一起重排而不是位图拉伸。
  */
 class WebViewActivity : AppCompatActivity() {
 
@@ -48,11 +40,6 @@ class WebViewActivity : AppCompatActivity() {
         /** 服务可能还在启动中，首次失败后自动重试 */
         private const val MAX_AUTO_RETRY = 3
         private const val RETRY_DELAY_MS = 2000L
-
-        /** VS Code 的 zoomLevel 是 1.2 的整数次幂 */
-        private const val ZOOM_STEP = 1.2
-        private const val ZOOM_MIN = -3
-        private const val ZOOM_MAX = 8
 
         private const val PANEL_HIDE_DELAY = 5000L
 
@@ -85,9 +72,11 @@ class WebViewActivity : AppCompatActivity() {
     private lateinit var tvZoomValue: TextView
 
     private var autoRetryCount = 0
-    private var zoomLevel = 0
     private var canGoBack = false
     private var hidePanelTask: Runnable? = null
+
+    /** 本次启动刚注入了桥脚本，页面加载完要 reload 一次才吃得到 */
+    private var pendingPatchReload = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -119,6 +108,12 @@ class WebViewActivity : AppCompatActivity() {
                 if (success) {
                     autoRetryCount = 0
                     errorBox.visibility = View.GONE
+                    // 桥是这一轮才注入的 → 当前页面里没有那段脚本，静默刷新一次
+                    if (pendingPatchReload) {
+                        pendingPatchReload = false
+                        Log.i(TAG, "桥脚本刚注入，重新加载页面使其生效")
+                        s.reload()
+                    }
                 } else {
                     handleLoadFailure()
                 }
@@ -152,6 +147,8 @@ class WebViewActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.btnBackHome).setOnClickListener { finish() }
 
+        // code-server 已经解压好时才可能注入；刚注入的话首屏加载完会再刷一次
+        pendingPatchReload = ZoomBridge.ensurePatched(this)
         setupZoomControls()
         session.loadUri(START_URL)
     }
@@ -162,65 +159,50 @@ class WebViewActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnZoomToggle).setOnClickListener {
             if (zoomPanel.visibility == View.VISIBLE) hideZoomPanel() else showZoomPanel()
         }
-        findViewById<View>(R.id.btnZoomIn).setOnClickListener { applyZoom(+1) }
-        findViewById<View>(R.id.btnZoomOut).setOnClickListener { applyZoom(-1) }
+        findViewById<View>(R.id.btnZoomIn).setOnClickListener { applyZoom(up = true) }
+        findViewById<View>(R.id.btnZoomOut).setOnClickListener { applyZoom(up = false) }
         findViewById<View>(R.id.btnZoomReset).setOnClickListener {
-            dispatchCtrlKey(KeyEvent.KEYCODE_0)
-            zoomLevel = 0
+            ZoomBridge.setFactor(this, 1f)
             refreshZoomLabel()
+            geckoView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             scheduleHide()
         }
-        // 长按百分比：配置文件兜底
+        // 长按百分比：直接跳常用档位，省得连点
         tvZoomValue.setOnLongClickListener {
-            showZoomFallbackMenu()
+            showZoomPresetMenu()
             true
         }
         refreshZoomLabel()
     }
 
-    private fun applyZoom(delta: Int) {
-        val next = (zoomLevel + delta).coerceIn(ZOOM_MIN, ZOOM_MAX)
-        if (next == zoomLevel) {
-            toast(if (delta > 0) "已到最大缩放" else "已到最小缩放")
+    /**
+     * 步进缩放（每级 ×1.2）。
+     *
+     * 真正干活的是 [ZoomBridge]：写一个文本文件，页面里注入的桥脚本轮询到后
+     * 改 `document.documentElement.style.zoom`。来回 0.6 秒，所以这里只更新文案，
+     * 不做任何等待，连点也不会卡。
+     */
+    private fun applyZoom(up: Boolean) {
+        if (!ZoomBridge.isAvailable(this)) {
+            toast("编辑器还没解压好，稍后再试")
             return
         }
-        // 一次按键 = VS Code 一步缩放，所以按差值连发几次，保证 UI 与实际一致
-        val times = kotlin.math.abs(next - zoomLevel)
-        repeat(times) {
-            dispatchCtrlKey(if (delta > 0) KeyEvent.KEYCODE_EQUALS else KeyEvent.KEYCODE_MINUS)
+        if (up && !ZoomBridge.canZoomIn(this)) {
+            toast("已到最大缩放")
+            return
         }
-        zoomLevel = next
+        if (!up && !ZoomBridge.canZoomOut(this)) {
+            toast("已到最小缩放")
+            return
+        }
+        ZoomBridge.step(this, up)
         refreshZoomLabel()
         geckoView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         scheduleHide()
     }
 
-    /**
-     * 把 Ctrl+<key> 送进内核。
-     *
-     * 走 [GeckoSession.getTextInput] 而不是 View.dispatchKeyEvent：后者依赖焦点状态，
-     * 而这里是在按钮上点击，焦点根本不在网页里。textInput 的 onKeyDown 会直接
-     * 把事件派发成 Gecko 的 keydown/keyup，等价于实体键盘按下。
-     */
-    private fun dispatchCtrlKey(keyCode: Int): Boolean = try {
-        geckoView.requestFocus()
-        val now = SystemClock.uptimeMillis()
-        val meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
-        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta)
-        val up = KeyEvent(now, now + 16, KeyEvent.ACTION_UP, keyCode, 0, meta)
-        val input = session.textInput
-        input.onKeyDown(keyCode, down)
-        input.onKeyUp(keyCode, up)
-        Log.d(TAG, "dispatched ctrl+$keyCode")
-        true
-    } catch (t: Throwable) {
-        Log.w(TAG, "dispatch ctrl+$keyCode 失败", t)
-        false
-    }
-
     private fun refreshZoomLabel() {
-        val percent = (100 * ZOOM_STEP.pow(zoomLevel)).roundToInt()
-        tvZoomValue.text = "$percent%"
+        tvZoomValue.text = "${ZoomBridge.percentOf(ZoomBridge.savedFactor(this))}%"
     }
 
     private fun showZoomPanel() {
@@ -248,44 +230,24 @@ class WebViewActivity : AppCompatActivity() {
     }
 
     /**
-     * 兜底：直接写 code-server 的 window.zoomLevel 再重载页面。
+     * 长按百分比：直接选常用档位。
      *
-     * code-server 的 MACHINE 作用域设置落在 $HOME/.local/share/code-server/Machine/settings.json，
-     * 我们进程的 HOME 就是 filesDir，所以路径是可推导的。写完后 reload 一次即可生效。
+     * 这里不再写 settings.json 再 reload —— 那条路两处都不对：
+     * 一是 `window.zoomLevel` 属于 User 作用域，写 Machine 目录会被忽略；
+     * 二是 code-server 是 Web 版，zoomLevel 本来就不会被应用。
+     * 现在统一走 [ZoomBridge]，写完即生效，不用刷新。
      */
-    private fun showZoomFallbackMenu() {
-        val options = arrayOf("100%", "125%", "150%", "175%", "200%")
+    private fun showZoomPresetMenu() {
+        val presets = intArrayOf(75, 90, 100, 110, 125, 150, 175, 200)
         AlertDialog.Builder(this)
-            .setTitle("按配置设置缩放")
-            .setMessage("如果快捷键没有反应，可以写入 window.zoomLevel 并重载页面（会刷新编辑器）。")
-            .setItems(options) { _, which ->
-                val percent = options[which].removeSuffix("%").toInt()
-                writeZoomSetting(percent)
+            .setTitle("缩放")
+            .setItems(presets.map { "$it%" }.toTypedArray()) { _, which ->
+                ZoomBridge.setFactor(this, presets[which] / 100f)
+                refreshZoomLabel()
+                hideZoomPanel()
             }
             .setNegativeButton("取消", null)
             .show()
-    }
-
-    private fun writeZoomSetting(percent: Int) {
-        val level = (ln(percent / 100.0) / ln(ZOOM_STEP)).roundToInt()
-        try {
-            val dir = File(filesDir, ".local/share/code-server/Machine")
-            if (!dir.exists()) dir.mkdirs()
-            val file = File(dir, "settings.json")
-            val json = if (file.isFile) {
-                runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
-            } else JSONObject()
-            json.put("window.zoomLevel", level)
-            file.writeText(json.toString(2))
-            zoomLevel = level.coerceIn(ZOOM_MIN, ZOOM_MAX)
-            refreshZoomLabel()
-            toast("已写入 zoomLevel=$level，正在重载…")
-            session.reload()
-            hideZoomPanel()
-        } catch (t: Throwable) {
-            Log.w(TAG, "写 zoomLevel 失败", t)
-            toast("写入失败：${t.message}")
-        }
     }
 
     // ── 加载失败 ───────────────────────────────────────────────────────────
