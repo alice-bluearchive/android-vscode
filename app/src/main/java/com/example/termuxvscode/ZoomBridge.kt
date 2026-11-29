@@ -8,23 +8,36 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * 编辑器缩放桥。
+ * 编辑器「显示桥」：缩放 + 软键盘光标跟随。
  *
  * ## 为什么不能用「送 Ctrl+= 进内核」
  * GeckoView 153 既没有 evaluateJS，也没有 setPageZoom。而 code-server 跑的是 VS Code 的
- * **Web** 版：`workbench.action.zoomIn / zoomOut` 在 web 环境里只更新内部状态，
+ * **Web** 版：`workbench.action.zoomIn / zoomOut` 在浏览器环境里只更新内部状态，
  * 真正把 `zoomLevel` 落到界面上的 `webFrame.setZoomLevel` 只有 Electron 才有。
  * 所以哪怕按键真的送进去了，编辑器也不会变 —— 这条路的上限就是无效。
  *
  * ## 现在的做法
  * 在 code-server 的 `workbench.html` 里注入一个同源外部脚本：
  *   - CSP 是 `script-src 'self' ... 'nonce-xxx'`，同源脚本被 `'self'` 放行，无需 nonce；
- *   - 脚本轮询 `/static/out/__tszoom.txt`（`/static` 就是 `lib/vscode`），把值写到
- *     `document.documentElement.style.zoom`；
- *   - CSS `zoom` 正是 VS Code 桌面版缩放用的机制，字体、行高、控件一起按比例重排，
- *     不是位图拉伸，所以放大了也不糊。
+ *   - 脚本轮询 `/static/out/__tszoom.txt`（`/static` 就是 `lib/vscode`），文件内容是
+ *     `缩放倍率;可视比例`，例如 `1.2000;0.6800`；
+ *   - 缩放写到 `document.documentElement.style.zoom`（CSS `zoom` 正是 VS Code 桌面版
+ *     用的机制，字体、行高、控件一起重排，不是位图拉伸）；
+ *   - 可视比例用来算出「键盘顶边在哪」，再按**输入光标的实际屏幕位置**决定把整个界面
+ *     往上推多少，推到光标刚露出来为止。
  *
- * App 侧只需要改一个几字节的文本文件，页面 0.6 秒内自动跟随：不 reload、不掉终端会话、
+ * ## 为什么可视高度必须由 App 给
+ * 软键盘这条路前几版全错在这里：GeckoView 在桌面 viewport 模式下，
+ * `window.innerHeight` 和 `visualViewport.height` 都**不随软键盘变化**，
+ * 页面里怎么读都是整屏高，于是任何「按可视高度压缩」的做法都毫无效果。
+ * 只有 App 侧能从 window 的可见 frame 算出键盘吃掉了多少，再喂进页面。
+ *
+ * ## 为什么是「推」而不是「压缩高度」
+ * 试过把 `.monaco-workbench` 高度压到可视高度：VS Code 的终端面板不会跟着重排行数，
+ * 结果下半截被裁掉，压多少就裁多少，下方还留一条空白。改成按光标位置平移则没有这些
+ * 副作用 —— 布局、行数、滚动位置全都不动，只是整体挪一段距离。
+ *
+ * App 侧只需要改一个几字节的文本文件，页面 0.5 秒内自动跟随：不 reload、不掉终端会话、
  * 不打断正在跑的编译。
  */
 object ZoomBridge {
@@ -39,6 +52,13 @@ object ZoomBridge {
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
+
+    /**
+     * 当前可视区域比例（1 = 键盘收起）。不持久化 —— 每次启动都从「键盘收起」算起，
+     * 免得某次异常退出把 0.6 这种值带到下次启动，一进编辑器界面就被推掉半屏。
+     */
+    @Volatile
+    private var viewRatio = 1f
 
     /** 与 VS Code 的 window.zoomLevel 一致：每级 1.2 倍 */
     const val STEP = 1.2f
@@ -84,7 +104,7 @@ object ZoomBridge {
 
             val vf = valueFile(ctx)
             if (!vf.isFile || vf.length() == 0L) {
-                vf.writeText(fmt(savedFactor(ctx)))
+                vf.writeText(fmt(savedFactor(ctx)) + ";" + fmt(viewRatio))
             }
 
             val html = workbenchHtml(ctx)
@@ -129,9 +149,36 @@ object ZoomBridge {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putFloat(KEY_FACTOR, f).apply()
         // 页面轮询这个文件，写完即生效；解压目录丢了也不过是 no-op
-        runCatching { valueFile(ctx).writeText(fmt(f)) }
-            .onFailure { Log.w(TAG, "写 zoom 值失败", it) }
+        writeValue(ctx, f, viewRatio)
         return f
+    }
+
+    // ── 可视高度（软键盘） ─────────────────────────────────────────────────
+
+    /**
+     * 当前可视区域占整窗的比例，1 = 键盘收起。
+     *
+     * 这是整套键盘适配的**输入**：页面自己拿不到真实可视高度（GeckoView 在桌面
+     * viewport 模式下 `innerHeight` / `visualViewport.height` 都不随软键盘变化，
+     * 前几版就是卡在这一步），只有 App 侧能从 window 的可见 frame 算出
+     * 「键盘吃掉了多少」，再喂给页面。
+     *
+     * 只写文件，页面 0.5 秒内自己重排，不刷新、不掉终端会话。
+     */
+    fun setVisibleRatio(ctx: Context, ratio: Float) {
+        val r = ratio.coerceIn(0.15f, 1f)
+        if (kotlin.math.abs(r - viewRatio) < 0.002f) return
+        viewRatio = r
+        if (!isAvailable(ctx)) return
+        writeValue(ctx, savedFactor(ctx), r)
+    }
+
+    /** 页面读不到文件时，用来判断「是不是根本没轮到 App 传值」 */
+    fun currentVisibleRatio(): Float = viewRatio
+
+    private fun writeValue(ctx: Context, factor: Float, ratio: Float) {
+        runCatching { valueFile(ctx).writeText(fmt(factor) + ";" + fmt(ratio)) }
+            .onFailure { Log.w(TAG, "写显示参数失败", it) }
     }
 
     fun canZoomOut(ctx: Context): Boolean = savedFactor(ctx) > MIN_FACTOR + 0.001f
@@ -149,17 +196,17 @@ object ZoomBridge {
   window.__tsZoom = true;
 
   var MIN = 0.45, MAX = 4.6;
-  var cur = -1;
+  var curZoom = -1;
   var LS = '__tsZoomFactor';
 
-  function apply(v) {
+  // ── 缩放 ─────────────────────────────────────────────────────────────
+  function applyZoom(v) {
     if (!isFinite(v) || v < MIN || v > MAX) { return; }
-    if (cur > 0 && Math.abs(v - cur) < 0.004) { return; }
-    cur = v;
-    var root = document.documentElement;
+    if (curZoom > 0 && Math.abs(v - curZoom) < 0.004) { return; }
+    curZoom = v;
     try {
-      root.style.zoom = String(v);
-      root.style.setProperty('--ts-zoom-factor', String(v));
+      document.documentElement.style.zoom = String(v);
+      document.documentElement.style.setProperty('--ts-zoom-factor', String(v));
       localStorage.setItem(LS, String(v));
     } catch (e) { /* 隐私模式等场景忽略 */ }
   }
@@ -167,9 +214,131 @@ object ZoomBridge {
   // 二次进入时先用缓存立刻摆好，避免首帧闪跳
   try {
     var cached = localStorage.getItem(LS);
-    if (cached) { apply(parseFloat(cached)); }
+    if (cached) { applyZoom(parseFloat(cached)); }
   } catch (e) {}
 
+  // ── 光标跟随 ─────────────────────────────────────────────────────────
+  // ratio 由 App 提供（页面自己读不到真实可视高度）。
+  //   limit  = 键盘顶边，光标必须落在它上面
+  //   shift  = 把整个界面往上推多少，刚好让光标露出来
+  //
+  // 位移取「最小够用」，并且不超过键盘高度 —— 超过就会在键盘上方留一条空白。
+  var ratio = 1;
+  var lastShift = -1;
+  var styleEl = null;
+
+  function wbEl() { return document.querySelector('.monaco-workbench'); }
+
+  function layoutStyle() {
+    if (styleEl && styleEl.isConnected) { return styleEl; }
+    styleEl = document.getElementById('__ts_layout');
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = '__ts_layout';
+      (document.head || document.documentElement).appendChild(styleEl);
+    }
+    return styleEl;
+  }
+
+  // rect 空间 -> CSS px 的系数。zoom 生效时 getBoundingClientRect() 与 offsetHeight
+  // 不是同一尺度，位移必须先换算，否则放大会推过头、缩小推不动。
+  function pxScale(wb) {
+    var r = wb.getBoundingClientRect();
+    return (wb.offsetHeight > 0 && r.height > 0) ? (r.height / wb.offsetHeight) : 1;
+  }
+
+  // 输入光标所在的元素：终端里是 xterm 的隐藏 textarea（就压在光标那一格上），
+  // 编辑器里是 Monaco 的 inputarea。两者都跟着光标走，直接量它就行。
+  function cursorEl() {
+    var ae = document.activeElement;
+    if (!ae || !ae.closest) { return null; }
+    var tag = (ae.tagName || '').toLowerCase();
+    if (tag !== 'textarea' && tag !== 'input') { return null; }
+    return ae;
+  }
+
+  // 第二来源：万一 App 侧没测到键盘（部分 ROM 的 frame 不反映 IME），
+  // 而 visualViewport 又恰好会缩，就用它兜。双指缩放时 scale > 1，跳过以免误判。
+  function vvRatio() {
+    var vv = window.visualViewport;
+    var ih = window.innerHeight || 0;
+    if (!vv || ih < 140 || !vv.height) { return 1; }
+    if (vv.scale > 1.05) { return 1; }
+    return Math.max(0.15, Math.min(1, vv.height / ih));
+  }
+
+  function applyLayout() {
+    var wb = wbEl();
+    if (!wb) { return; }
+    var ih = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (ih < 140) { return; }
+
+    var eff = Math.min(ratio, vvRatio());
+    if (eff >= 0.995) {
+      if (lastShift !== 0) { layoutStyle().textContent = ''; lastShift = 0; }
+      return;
+    }
+
+    var scale = pxScale(wb) || 1;
+    var wbH = wb.getBoundingClientRect().height;   // 不受位移影响
+    var limit = wbH * eff;                         // 键盘顶边（rect 空间）
+
+    var ae = cursorEl();
+    if (!ae) {
+      if (lastShift !== 0) { layoutStyle().textContent = ''; lastShift = 0; }
+      return;
+    }
+
+    // 终端先把光标滚进自己的滚动容器（.xterm-viewport），多数情况这样就够了
+    if (ae.closest('.xterm')) {
+      var r0 = ae.getBoundingClientRect();
+      var wbTop0 = wb.getBoundingClientRect().top;
+      if (r0.bottom - wbTop0 + 12 > limit) {
+        try { ae.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
+      }
+    }
+
+    // 用「相对 workbench 顶部」的高度来算 —— 位移会同时移动两者，量出来是位移无关的，
+    // 否则每轮都会把已推过的距离当成不需要推，界面就以 350ms 的节奏来回跳。
+    var r = ae.getBoundingClientRect();
+    var wbTop = wb.getBoundingClientRect().top;
+    var need = r.bottom - wbTop + 12 - limit;      // rect 空间
+    if (need < 2) { need = 0; }
+
+    // 最多推一个键盘的高度，再推就留白
+    var maxShift = wbH - limit;
+    if (need > maxShift) { need = maxShift; }
+
+    var shift = need / scale;                      // CSS px
+    if (Math.abs(shift - lastShift) < 1) { return; }
+    lastShift = shift;
+
+    layoutStyle().textContent = shift > 0.5
+      ? '.monaco-workbench{transform:translateY(-' + shift.toFixed(1) + 'px)!important;}'
+      : '';
+  }
+
+  // 调试角标：键盘弹出时截一张图就能看出卡在哪一层
+  //   r  = App 给的可视比例（一直是 1.00 → App 侧没测到键盘）
+  //   dy = 为了露出光标把界面往上推了多少
+  function badge() {
+    var b = document.getElementById('__tsvh');
+    if (!b) {
+      b = document.createElement('div');
+      b.id = '__tsvh';
+      b.style.cssText = 'position:fixed;left:4px;top:2px;z-index:2147483647;' +
+        'font:10px/1.3 monospace;color:#7fb3d5;background:rgba(0,0,0,.5);' +
+        'padding:2px 5px;border-radius:4px;pointer-events:none;opacity:.8';
+      (document.body || document.documentElement).appendChild(b);
+    }
+    var ae = cursorEl();
+    var cy = -1;
+    if (ae) { try { cy = Math.round(ae.getBoundingClientRect().bottom); } catch (e) {} }
+    b.textContent = 'r=' + ratio.toFixed(2) + ' v=' + vvRatio().toFixed(2) +
+      ' dy=' + Math.round(lastShift) + ' cy=' + cy + ' ih=' + window.innerHeight;
+  }
+
+  // ── 取值轮询 ─────────────────────────────────────────────────────────
   var el = document.currentScript;
   var base = (el && el.src) ? el.src.replace(/[^\/]*${'$'}/, '') : '/static/out/';
   var url = base + '__tszoom.txt';
@@ -182,10 +351,15 @@ object ZoomBridge {
     x.onload = function () {
       miss = 0;
       if (x.status === 200) {
-        var v = parseFloat(x.responseText);
-        if (isFinite(v)) { apply(v); }
+        var parts = String(x.responseText || '').trim().split(';');
+        var z = parseFloat(parts[0]);
+        if (isFinite(z)) { applyZoom(z); }
+        var r = parseFloat(parts[1]);
+        if (isFinite(r)) { ratio = Math.max(0.15, Math.min(1, r)); }
+        applyLayout();
+        badge();
       }
-      setTimeout(poll, 600);
+      setTimeout(poll, 500);
     };
     x.onerror = x.ontimeout = function () {
       miss = Math.min(miss + 1, 8);
@@ -194,57 +368,11 @@ object ZoomBridge {
     try { x.send(); } catch (e) { setTimeout(poll, 2000); }
   }
 
-  // ── 软键盘：让 workbench 跟上真实可视高度 ────────────────────────
-  // 症状：键盘弹出后，编辑器把整个视口占满，底部状态栏和终端面板都跑到
-  // 视口外面去了 —— 说明页面仍按「屏幕高度」在布局，没有跟着窗口缩小。
-  //
-  // GeckoView 在桌面 viewport 模式下，window.innerHeight 未必随软键盘变化，
-  // 但 visualViewport.height 一定反映真实可视区域，用它兜住：
-  // 把 .monaco-workbench 的高度钉在可视高度上，VS Code 的 flex 布局会重排，
-  // 状态栏和面板自然回到视口内。
-  var lastVV = -1;
-  function syncViewportHeight() {
-    var vv = window.visualViewport;
-    var h = Math.round(vv ? vv.height : window.innerHeight);
-    if (!h || h < 120) { return; }
-    var wb = document.querySelector('.monaco-workbench');
-    if (wb && wb.__tsH !== h) {
-      wb.__tsH = h;
-      wb.style.setProperty('height', h + 'px', 'important');
-      wb.style.setProperty('max-height', h + 'px', 'important');
-    }
+  // 轮询之外再兜一层：打字时光标一直在动，350ms 复查一次（值没变就不写）
+  setInterval(function () { applyLayout(); badge(); }, 350);
+  window.addEventListener('resize', function () { setTimeout(applyLayout, 60); });
 
-    // 键盘收起/弹出时把终端光标行滚回可视区：xterm 的隐藏 textarea
-    // 一直贴在光标位置，对它 scrollIntoView 就等于滚动终端视口。
-    if (lastVV > 0 && h < lastVV - 60) {
-      var ae = document.activeElement;
-      if (ae && ae.closest && ae.closest('.xterm')) {
-        try { ae.scrollIntoView({ block: 'nearest' }); } catch (e) {}
-      }
-    }
-    lastVV = h;
-
-    // 调试角标：排查键盘问题时需要知道这两个值到底变没变
-    var badge = document.getElementById('__tsvh');
-    if (!badge) {
-      badge = document.createElement('div');
-      badge.id = '__tsvh';
-      badge.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:2147483647;' +
-        'font:10px/1.4 monospace;color:#7fb3d5;background:rgba(0,0,0,.45);' +
-        'padding:2px 5px;border-radius:4px;pointer-events:none;opacity:.75';
-      document.body.appendChild(badge);
-    }
-    badge.textContent = 'vv=' + h + ' ih=' + window.innerHeight;
-  }
-
-  [0, 120, 400, 800].forEach(function (d) { setTimeout(syncViewportHeight, d); });
-  if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', syncViewportHeight);
-  }
-  window.addEventListener('resize', syncViewportHeight);
-  setInterval(syncViewportHeight, 500);
-
-  function start() { setTimeout(poll, 350); }
+  function start() { setTimeout(poll, 300); }
   if (document.readyState === 'complete' || document.readyState === 'interactive') {
     start();
   } else {

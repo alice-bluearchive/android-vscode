@@ -6,7 +6,6 @@ import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.graphics.Rect
 import android.view.View
-import android.view.ViewGroup
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
@@ -79,6 +78,9 @@ class WebViewActivity : AppCompatActivity() {
 
     /** 键盘未展开时的窗口高度基准（0 表示还没测到） */
     private var baseWindowHeight = 0
+
+    /** 定时复测键盘状态的循环任务 */
+    private var imeWatch: Runnable? = null
 
     /** 本次启动刚注入了桥脚本，页面加载完要 reload 一次才吃得到 */
     private var pendingPatchReload = false
@@ -212,54 +214,77 @@ class WebViewActivity : AppCompatActivity() {
     }
 
     /**
-     * 软键盘处理。
+     * 软键盘处理：只负责**测量**，把「可视高度占整窗的比例」交给页面。
      *
-     * 只靠 manifest 的 `windowSoftInputMode=adjustResize` 不够 —— 实测在某些机器上
-     * 窗口根本没缩小（GeckoView 会把 window insets 消费掉，系统的 resize 就不生效了），
-     * 页面仍按整屏高度布局，结果键盘只是把终端面板和状态栏「盖」到了屏幕外。
+     * 前几版都错在同一处：以为让 GeckoView 变矮（adjustResize / 改 layoutParams）
+     * 页面就会重排。实测不是 —— 页面仍然按整屏高度布局，终端面板和状态栏被键盘
+     * 盖到屏幕外。根源是 GeckoView 在桌面 viewport 模式下 `innerHeight` /
+     * `visualViewport.height` 都不响应软键盘，页面内部无从得知真实可视区域。
      *
-     * 所以这里自己做：用 getWindowVisibleDisplayFrame 算出真正可见的高度，
-     * 直接把 GeckoView 的 layoutParams.height 压到那个值。Gecko 收到 onSizeChanged
-     * 会重新布局页面，viewport 变矮 → VS Code 重排 → 面板和状态栏回到可视区。
+     * 所以这里只做一件事：从 window 的可见 frame 和 View 实际高度分别推出
+     * 「键盘吃掉了多少」，取较大值，换算成比例写进 [ZoomBridge] 的轮询文件。
+     * 页面那边据此算出键盘顶边，再按输入光标的真实屏幕位置把界面往上推 ——
+     * 推的距离刚好让光标露出来，不多推（多推会在键盘上方留下空白）。
      *
-     * 判断键盘是否弹出用「可见高度 vs 初始窗口高度」，不用 insets：adjustResize 真的
-     * 生效时窗口本身缩小，IME inset 反而不再上报，靠 insets 判断永远是 false。
+     * 两种 ROM 行为都要照顾：
+     *   - 键盘浮在窗口上方（adjustPan / 窗口不变）→ 用 frame 差算；
+     *   - 窗口真的被顶矮 → 用 View 高度差算。这时 Gecko 已经拿到更小的 viewport，
+     *     页面自己会重排，就不能再让 JS 压一次（否则界面会只剩一条）。
      */
     private fun setupImeWatcher() {
         val root = findViewById<View>(R.id.webRoot)
         val dock = findViewById<View>(R.id.zoomDock)
         val frame = Rect()
 
-        root.viewTreeObserver.addOnGlobalLayoutListener {
+        val evaluate = Runnable {
+            val rootH = root.height
+            if (rootH <= 0) return@Runnable
             root.getWindowVisibleDisplayFrame(frame)
             val visible = frame.height()
-            if (visible <= 0) return@addOnGlobalLayoutListener
+            if (visible <= 0) return@Runnable
 
-            if (baseWindowHeight == 0) {
-                baseWindowHeight = root.height
-                if (baseWindowHeight <= 0) return@addOnGlobalLayoutListener
-            }
+            // 基准 = 见过的最大可见高度（键盘收起时）。取 max 而不是首次值：
+            // 万一起步就带着键盘，之后收起也能自动纠正
+            if (visible > baseWindowHeight) baseWindowHeight = visible
+            val base = baseWindowHeight
+            if (base <= 0) return@Runnable
 
-            // 可见高度少掉 15% 以上就认为键盘展开了
-            val imeShown = visible < baseWindowHeight * 0.85f
-            val target = if (imeShown) visible else ViewGroup.LayoutParams.MATCH_PARENT
-            val lp = geckoView.layoutParams
-            if (lp.height != target) {
-                lp.height = target
-                geckoView.layoutParams = lp
-                geckoView.requestLayout()
+            val byFrame = (base - visible).coerceAtLeast(0)   // 键盘浮在窗口上
+            val byWindow = (base - rootH).coerceAtLeast(0)    // 窗口真的被顶矮
+            val covered = maxOf(byFrame, byWindow)
+            val imeShown = covered > base * 0.15f
+            val windowHandled = byWindow > base * 0.15f
+
+            val ratio = when {
+                !imeShown -> 1f
+                windowHandled -> 1f
+                else -> ((base - covered).toFloat() / base).coerceIn(0.2f, 0.95f)
             }
+            ZoomBridge.setVisibleRatio(this, ratio)
 
             // 缩放坞会被顶到输入行正上方，键盘一弹就收起
             val want = if (imeShown) View.GONE else View.VISIBLE
             if (dock.visibility != want) dock.visibility = want
         }
+
+        root.viewTreeObserver.addOnGlobalLayoutListener { evaluate.run() }
+
+        // 部分 ROM 上布局不一定变（键盘浮层不动窗口），补一条定时测量兜底
+        imeWatch?.let { geckoView.removeCallbacks(it) }
+        imeWatch = object : Runnable {
+            override fun run() {
+                evaluate.run()
+                geckoView.postDelayed(this, 220)
+            }
+        }
+        geckoView.postDelayed(imeWatch!!, 220)
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         // 旋转 / 分屏 / 折叠屏形态切换后窗口基准变了，重新测量
         baseWindowHeight = 0
+        ZoomBridge.setVisibleRatio(this, 1f)
     }
 
     private fun showZoomPanel() {
@@ -351,6 +376,9 @@ class WebViewActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         hidePanelTask?.let { geckoView.removeCallbacks(it) }
+        imeWatch?.let { geckoView.removeCallbacks(it) }
+        // 退出时恢复成全高，别把比例留给下次进程复用（虽然进程内会重置）
+        ZoomBridge.setVisibleRatio(this, 1f)
         try {
             geckoView.releaseSession()
             session.close()
