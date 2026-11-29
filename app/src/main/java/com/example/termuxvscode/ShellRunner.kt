@@ -135,10 +135,20 @@ object ShellRunner {
         return pb
     }
 
-    /** 所有语言包的 include/（CPATH） */
+    /**
+     * 所有语言包的 include/（CPATH）。
+     *
+     * 除了 `include/` 本身，还要带上 `include/c++/v1` —— Termux 的 clang 把标准库头文件
+     * 放在 libc++ 的 v1 目录下，而 CPATH 的语义是「在这里按名字直接找 <iostream>」，
+     * 只给 `include/` 的话 `#include <iostream>` 一定 fatal error: file not found。
+     */
     fun buildIncludePath(context: Context): String =
         discoverLangDirs(context)
-            .mapNotNull { File(it, "include").takeIf(File::isDirectory)?.absolutePath }
+            .flatMap { dir ->
+                listOf("include", "include/c++/v1").map { File(dir, it) }
+            }
+            .filter(File::isDirectory)
+            .map(File::getAbsolutePath)
             .joinToString(":")
 
     /** 所有语言包的 lib/（LIBRARY_PATH） */
