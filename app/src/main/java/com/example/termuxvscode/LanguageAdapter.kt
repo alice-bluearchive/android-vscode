@@ -59,6 +59,7 @@ class LanguageAdapter(
     override fun onBindViewHolder(holder: VH, position: Int) = holder.bind(rows[position])
 
     inner class VH(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val tvIcon: TextView = itemView.findViewById(R.id.tvIcon)
         private val tvName: TextView = itemView.findViewById(R.id.tvName)
         private val tvDesc: TextView = itemView.findViewById(R.id.tvDesc)
         private val tvState: TextView = itemView.findViewById(R.id.tvState)
@@ -69,52 +70,59 @@ class LanguageAdapter(
             val c = row.config
             tvName.text = c.name
             tvDesc.text = c.description.ifBlank { "　" }
+            tvIcon.text = c.id.take(1).uppercase()
 
             when (row.status) {
                 Status.INSTALLED -> {
                     tvState.text = buildString {
-                        append("✅ 已安装")
-                        row.installedVersion?.let { append(" v").append(it) }
-                        if (row.sizeOnDisk > 0) append(" · 占用 ").append(formatSize(row.sizeOnDisk))
+                        append("已安装")
+                        row.installedVersion?.let { append(" · v").append(it) }
+                        if (row.sizeOnDisk > 0) append(" · ").append(formatSize(row.sizeOnDisk))
                     }
-                    tvState.setTextColor(0xFF4CAF50.toInt())
+                    tvState.setTextColor(0xFF3FB950.toInt())
+                    tintIcon(0xFF1E4B2C.toInt(), 0xFF3FB950.toInt())
                     btnAction.text = if (c.isCore) "内置" else "管理"
                     btnAction.isEnabled = !c.isCore
                     btnAction.backgroundTintList =
-                        android.content.res.ColorStateList.valueOf(if (c.isCore) 0xFF3C3C3C.toInt() else 0xFF37474F.toInt())
+                        android.content.res.ColorStateList.valueOf(if (c.isCore) 0xFF2A2A2A.toInt() else 0xFF2C3E50.toInt())
                 }
 
                 Status.NOT_INSTALLED -> {
                     tvState.text = if (c.canDownload) {
-                        "未安装" + if (c.size > 0) " · 需下载 ${formatSize(c.size)}" else ""
+                        "未安装" + if (c.size > 0) " · ${formatSize(c.size)}" else ""
                     } else {
-                        "未安装 · 暂无下载源"
+                        "未安装 · 需本地导入"
                     }
-                    tvState.setTextColor(0xFF888888.toInt())
-                    btnAction.text = "安装"
-                    btnAction.isEnabled = c.canDownload
+                    tvState.setTextColor(0xFF9A9A9A.toInt())
+                    tintIcon(0xFF243447.toInt(), 0xFF7FB8E8.toInt())
+                    // 没有在线地址的包（C 工具链等）也能点：走「选择本地文件」导入
+                    btnAction.text = if (c.canDownload) "安装" else "导入"
+                    btnAction.isEnabled = true
                     btnAction.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF0E639C.toInt())
                 }
 
                 Status.DOWNLOADING -> {
-                    tvState.text = if (row.progress > 0) "下载中 ${row.progress}%" else "下载中…"
-                    tvState.setTextColor(0xFF4FC3F7.toInt())
+                    tvState.text = if (row.progress > 0) "下载中 ${row.progress}%" else "连接镜像…"
+                    tvState.setTextColor(0xFF3B9EE0.toInt())
+                    tintIcon(0xFF163346.toInt(), 0xFF3B9EE0.toInt())
                     btnAction.text = "取消"
                     btnAction.isEnabled = true
-                    btnAction.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFFD32F2F.toInt())
+                    btnAction.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF7A2326.toInt())
                 }
 
                 Status.EXTRACTING -> {
-                    tvState.text = "正在解压…"
-                    tvState.setTextColor(0xFFFFB74D.toInt())
-                    btnAction.text = "请稍候"
+                    tvState.text = "正在解压，请稍候…"
+                    tvState.setTextColor(0xFFD29922.toInt())
+                    tintIcon(0xFF3A2E12.toInt(), 0xFFD29922.toInt())
+                    btnAction.text = "稍候"
                     btnAction.isEnabled = false
-                    btnAction.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF3C3C3C.toInt())
+                    btnAction.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF2A2A2A.toInt())
                 }
 
                 Status.FAILED -> {
-                    tvState.text = "❌ " + row.message.ifBlank { "安装失败" }
-                    tvState.setTextColor(0xFFEF5350.toInt())
+                    tvState.text = row.message.ifBlank { "安装失败，点重试" }
+                    tvState.setTextColor(0xFFF85149.toInt())
+                    tintIcon(0xFF3A1D1D.toInt(), 0xFFF85149.toInt())
                     btnAction.text = "重试"
                     btnAction.isEnabled = true
                     btnAction.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF0E639C.toInt())
@@ -129,6 +137,12 @@ class LanguageAdapter(
 
             btnAction.setOnClickListener { onAction(row) }
             itemView.setOnClickListener { onAction(row) }
+        }
+
+        /** 圆形图标同时改底色与文字色，比纯 emoji 更克制 */
+        private fun tintIcon(bg: Int, fg: Int) {
+            tvIcon.backgroundTintList = android.content.res.ColorStateList.valueOf(bg)
+            tvIcon.setTextColor(fg)
         }
     }
 }

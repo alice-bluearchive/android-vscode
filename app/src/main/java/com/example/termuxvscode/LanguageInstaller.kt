@@ -499,7 +499,91 @@ object LanguageInstaller {
     fun runSelfTest(context: Context, id: String): SelfTest {
         val target = langDir(context, id)
         if (!target.isDirectory) return SelfTest(false, "未安装")
+        return if (id == "c") selfTestC(context, target) else selfTestPython(context, target)
+    }
 
+    /**
+     * C 工具链自检：真的编一个 hello.c 出来跑一遍。
+     *
+     * 只验证「clang 能启动」是不够的——真正容易坏的是头文件搜索路径与 -lc 链接
+     * （Termux 的前缀被剥掉之后，默认 sysroot 全指空）。所以这里走完整链路：
+     * 编译 → 产出可执行文件 → 执行 → 校验输出。
+     */
+    private fun selfTestC(context: Context, target: File): SelfTest {
+        val bin = File(target, "bin")
+        val clang = listOf("clang", "clang-21")
+            .map { File(bin, it) }
+            .firstOrNull { it.isFile || isSymlink(it) }
+            ?: return SelfTest(false, "bin/ 下没有 clang")
+
+        val work = File(context.cacheDir, "ctest").apply { mkdirs() }
+        val src = File(work, "hello.c")
+        src.writeText(
+            """
+            #include <stdio.h>
+            int main(void) {
+                printf("COK %d\n", (int)(sizeof(void *) * 8));
+                return 0;
+            }
+            """.trimIndent() + "\n"
+        )
+        val out = File(work, "hello").apply { delete() }
+
+        val libDir = File(target, "lib").absolutePath
+        val env = mapOf(
+            "HOME" to context.filesDir.absolutePath,
+            "TMPDIR" to work.absolutePath,
+            "PATH" to listOf(bin.absolutePath, "/system/bin").joinToString(":"),
+            "LD_LIBRARY_PATH" to listOf(
+                libDir, context.applicationInfo.nativeLibraryDir, "/system/lib64"
+            ).joinToString(":"),
+            "CPATH" to File(target, "include").absolutePath,
+            "LIBRARY_PATH" to libDir
+        )
+
+        fun run(vararg cmd: String): Pair<Int, String> {
+            val pb = ProcessBuilder(*cmd)
+            pb.redirectErrorStream(true)
+            pb.environment().putAll(env)
+            val p = pb.start()
+            val text = p.inputStream.bufferedReader().readText()
+            if (!p.waitFor(90, TimeUnit.SECONDS)) {
+                p.destroy()
+                return -1 to text
+            }
+            return p.exitValue() to text
+        }
+
+        return try {
+            val (versionCode, versionLog) = run(clang.absolutePath, "--version")
+            val version = versionLog.lineSequence().firstOrNull { it.contains("clang version") }
+                ?.substringAfter("clang version")?.trim()?.substringBefore(" ") ?: "?"
+            if (versionCode != 0) {
+                return SelfTest(false, "clang 启动失败：${versionLog.take(300)}")
+            }
+
+            val (compileCode, compileLog) = run(
+                clang.absolutePath, "-O0", "-o", out.absolutePath, src.absolutePath
+            )
+            if (compileCode != 0 || !out.isFile) {
+                return SelfTest(
+                    false,
+                    "编译失败（退出码 $compileCode）：\n" + compileLog.takeLast(700)
+                )
+            }
+
+            val (runCode, runLog) = run(out.absolutePath)
+            if (runLog.contains("COK")) {
+                SelfTest(true, "clang $version 编译并运行 C 程序正常（arm64）")
+            } else {
+                SelfTest(false, "编译成功但执行异常（退出码 $runCode）：\n" + runLog.takeLast(500))
+            }
+        } catch (e: Exception) {
+            SelfTest(false, explainExecError(e))
+        }
+    }
+
+    private fun selfTestPython(context: Context, target: File): SelfTest {
         val bin = File(target, "bin")
         val py = bin.listFiles()?.firstOrNull { f ->
             f.getName().let { it == "python3" || it.matches(Regex("python3\\.\\d+")) }

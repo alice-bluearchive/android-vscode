@@ -1,61 +1,167 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    内置浏览器：GeckoView（Firefox 内核）全屏承载 code-server。
-    已移除此前的底部缩放条与 WebExtension 缩放桥接，缩放交给 GeckoView 原生双指缩放。
+    内置浏览器：GeckoView 全屏承载 code-server。
+    缩放走 code-server 自己的 Ctrl+= / Ctrl+- / Ctrl+0，本层只负责把按键送进内核，
+    因此网页是「真的变大了」，而不是整页被像素级拉伸。
 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#1E1E1E">
+    android:background="#121212">
 
     <org.mozilla.geckoview.GeckoView
         android:id="@+id/geckoView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#1E1E1E" />
+        android:background="#121212" />
 
     <!-- 顶部细进度条 -->
     <ProgressBar
         android:id="@+id/loadProgress"
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
-        android:layout_height="3dp"
+        android:layout_height="2dp"
         android:layout_gravity="top"
         android:indeterminate="false"
         android:max="100"
         android:progress="0"
-        android:progressTint="#0E639C"
-        android:visibility="gone" />
+        android:progressTint="#3B9EE0" />
 
-    <!-- 加载失败时的提示层 -->
+    <!-- 右下角缩放控制：默认只露一个圆钮，点开才展开 -->
+    <LinearLayout
+        android:id="@+id/zoomDock"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="end|bottom"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="18dp"
+        android:gravity="end"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:id="@+id/zoomPanel"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_pill"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="4dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/btnZoomOut"
+                android:layout_width="46dp"
+                android:layout_height="match_parent"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="−"
+                android:textColor="#E8E8E8"
+                android:textSize="20sp" />
+
+            <TextView
+                android:id="@+id/tvZoomValue"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:minWidth="54dp"
+                android:text="100%"
+                android:textColor="#E8E8E8"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnZoomIn"
+                android:layout_width="46dp"
+                android:layout_height="match_parent"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="+"
+                android:textColor="#E8E8E8"
+                android:textSize="20sp" />
+
+            <TextView
+                android:id="@+id/btnZoomReset"
+                android:layout_width="44dp"
+                android:layout_height="match_parent"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="⤢"
+                android:textColor="#8A8A8A"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/btnZoomToggle"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:background="@drawable/bg_circle_button"
+            android:elevation="4dp"
+            android:gravity="center"
+            android:text="Aa"
+            android:textColor="#E8E8E8"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- 加载失败 -->
     <LinearLayout
         android:id="@+id/errorBox"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#1E1E1E"
+        android:background="#121212"
         android:gravity="center"
         android:orientation="vertical"
         android:padding="32dp"
         android:visibility="gone">
 
         <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="⚡"
+            android:textSize="34sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="连不上 code-server"
+            android:textColor="#E8E8E8"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
             android:id="@+id/errorText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
             android:gravity="center"
-            android:lineSpacingExtra="4dp"
-            android:text="无法连接 code-server"
-            android:textColor="#E0E0E0"
-            android:textSize="15sp" />
+            android:lineSpacingExtra="5dp"
+            android:text="localhost:8080 尚未响应"
+            android:textColor="#9A9A9A"
+            android:textSize="13sp" />
 
-        <Button
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnRetry"
             android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginTop="22dp"
+            android:letterSpacing="0"
+            android:minWidth="150dp"
+            android:text="重新加载"
+            android:textSize="14sp"
+            android:backgroundTint="#0E639C"
+            app:cornerRadius="12dp" />
+
+        <TextView
+            android:id="@+id/btnBackHome"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:minWidth="140dp"
-            android:text="重试"
-            android:textColor="#FFFFFF"
-            android:backgroundTint="#0E639C" />
+            android:layout_marginTop="14dp"
+            android:padding="6dp"
+            android:text="返回首页检查服务状态"
+            android:textColor="#3B9EE0"
+            android:textSize="12sp" />
     </LinearLayout>
 </FrameLayout>

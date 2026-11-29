@@ -40,6 +40,12 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/Theme.TermuxVSCode" />
         <activity
+            android:name=".PluginsActivity"
+            android:exported="false"
+            android:label="插件与设置"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.TermuxVSCode" />
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden">

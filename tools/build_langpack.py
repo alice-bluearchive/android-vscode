@@ -24,6 +24,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.request
 
 BASE = "https://packages.termux.dev/apt/termux-main/"
@@ -41,10 +42,50 @@ PREFIXES = (
 )
 TERMUX_USR = "/data/data/com.termux/files/usr"
 
-# 起始包：python 本体 + pip + 离线 wheel（保证 pip install 能开箱用）
-ROOTS = ["python", "python-pip", "python-ensurepip-wheels"]
-# 明确排除：图形/Tk 相关体积大且手机无 X11
-SKIP = {"python-tkinter", "tk", "x11-repo", "libx11"}
+# 每个语言包的起点包与裁剪规则
+#   python：本体 + pip + 离线 wheel（保证 pip install 能开箱用）
+#   c     ：clang 工具链 + compiler-rt + lld + make
+PRESETS = {
+    "python": {
+        "roots": ["python", "python-pip", "python-ensurepip-wheels"],
+        # 图形/Tk 相关体积大且手机无 X11
+        "skip": {"python-tkinter", "tk", "x11-repo", "libx11"},
+    },
+    "c": {
+        # clang 的 driver 会按自身路径找 lib/clang/21 资源目录，这里不需要 llvm 那套命令行工具
+        "roots": ["clang", "libcompiler-rt", "make"],
+        "skip": {"llvm", "python"},
+    },
+}
+
+PRESET = PRESETS[PKG_ID]
+ROOTS = PRESET["roots"]
+SKIP = PRESET["skip"]
+
+# 只有部分语言包需要补齐「指向系统库」的软链（Termux 里这些也是软链，不在 deb 内）
+ANDROID_LIB_LINKS = {
+    "c": ["libc.so", "libm.so", "libdl.so", "liblog.so"],
+}
+
+# 包里明显用不到的重量级文件，按正则裁掉（c 包 419 MB → 体积能砍掉三成）
+EXCLUDE_PATTERNS = {
+    "c": [
+        # libclang.so 是 C API（给 IDE 插件用），命令行编译完全不需要，33 MB
+        r"^lib/libclang\.so",
+        # 语言服务 / 静态分析器：本包只求「能编译能跑」
+        r"^bin/clangd", r"^bin/clang-tidy",
+        r"^bin/clang-(apply-replacements|change-namespace|check|doc|extdef-mapping|"
+        r"include-cleaner|include-fixer|installapi|linker-wrapper|move|query|rename|"
+        r"scan-deps|format|tidy)",
+        r"^bin/clang-tools",
+        r"^bin/(scan-build|scan-view|analyze-build|intercept-build|diagtool)",
+        r"^bin/(amdgpu-arch|nvptx-arch|offload-arch)",
+        # sanitizer 运行时二十多 MB，只保留 builtins（链接任何程序都要）
+        r"^lib/clang/\d+/lib/linux/libclang_rt\.(?!builtins).*\.a$",
+        r"^lib/liblld[A-Z].*\.a$",          # lld 的静态库，命令行只用 ld.lld
+        r"^include/llvm/Testing/",          # 5 MB 的测试数据
+    ],
+}
 
 
 def load_index(path):
@@ -91,6 +132,13 @@ def resolve(pkgs, roots):
                         queue.append(cand)
                         break
     return order, missing
+
+
+_EXCLUDE_RE = [re.compile(p) for p in EXCLUDE_PATTERNS.get(PKG_ID, [])]
+
+
+def excluded(path):
+    return any(r.match(path) for r in _EXCLUDE_RE)
 
 
 def fetch(url, dst):
@@ -225,6 +273,9 @@ def main():
                         continue
                     if m.isdir():
                         continue
+                    if excluded(name):
+                        skipped += 1
+                        continue
                     ti = tarfile.TarInfo(ROOT_NAME + "/" + name)
                     ti.mode = m.mode
                     ti.uid = ti.gid = 0
@@ -251,6 +302,21 @@ def main():
                             print(f"   + {name} {len(buf)/1048576:.1f} MiB mode={oct(ti.mode)}")
                     else:
                         skipped += 1
+
+        # 补齐「指向 Android 系统库」的软链。
+        # Termux 的 libc.so / libm.so 之类本来就不在 deb 里，是 bootstrap 建的软链，
+        # 编译器要靠它们才能 -lc 成功，所以包内自己带上。
+        for lib in ANDROID_LIB_LINKS.get(PKG_ID, []):
+            ti = tarfile.TarInfo(f"{ROOT_NAME}/lib/{lib}")
+            ti.type = tarfile.SYMTYPE
+            ti.linkname = f"/system/lib64/{lib}"
+            ti.mode = 0o777
+            ti.uid = ti.gid = 0
+            ti.uname = ti.gname = ""
+            ti.mtime = int(time.time())
+            out.addfile(ti)
+            written += 1
+            print(f"   + lib/{lib} -> /system/lib64/{lib}")
 
     size = os.path.getsize(OUT)
     print(f"\n✔ 写出 {OUT}")

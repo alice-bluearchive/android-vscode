@@ -1,6 +1,7 @@
 package com.example.termuxvscode
 
 import android.content.Context
+import com.example.termuxvscode.plugin.PluginManager
 import java.io.File
 
 /**
@@ -113,13 +114,38 @@ object ShellRunner {
             put("GIT_SSL_CAINFO", File(context.filesDir, "etc/cert.pem").absolutePath)
             put("SSL_CERT_FILE", File(context.filesDir, "etc/cert.pem").absolutePath)
 
+            // 编译期搜索路径：装了带 include/ 与 lib/ 的语言包（如 clang 工具链）后，
+            // 用户敲 `clang hello.c` 就能直接编，不必自己记 -I/-L。
+            buildIncludePath(context).takeIf { it.isNotEmpty() }?.let { put("CPATH", it) }
+            buildLibraryPath(context).takeIf { it.isNotEmpty() }?.let { put("LIBRARY_PATH", it) }
+
             if (pythonHome != null) {
                 put("PYTHONHOME", pythonHome)
                 put("PYTHONPATH", buildPythonPath(pythonHome))
             }
+
+            // 插件贡献的环境变量（代理 / TZ / LANG …）。
+            // 计算期间设了 guard，插件在 contributeEnv 里再调 runShell 不会无限递归。
+            if (!PluginManager.withinEnvComputation()) {
+                runCatching { PluginManager.env(context) }
+                    .getOrDefault(emptyMap())
+                    .forEach { (k, v) -> put(k, v) }
+            }
         }
         return pb
     }
+
+    /** 所有语言包的 include/（CPATH） */
+    fun buildIncludePath(context: Context): String =
+        discoverLangDirs(context)
+            .mapNotNull { File(it, "include").takeIf(File::isDirectory)?.absolutePath }
+            .joinToString(":")
+
+    /** 所有语言包的 lib/（LIBRARY_PATH） */
+    fun buildLibraryPath(context: Context): String =
+        discoverLangDirs(context)
+            .mapNotNull { File(it, "lib").takeIf(File::isDirectory)?.absolutePath }
+            .joinToString(":")
 
     fun runBash(context: Context, script: String): Result {
         val pb = buildProcessBuilder(context, script)

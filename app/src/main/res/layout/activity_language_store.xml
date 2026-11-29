@@ -3,27 +3,40 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#1E1E1E"
+    android:background="@color/bg_root"
     android:orientation="vertical">
 
-    <!-- 标题栏 -->
+    <!-- ── 顶栏 ───────────────────────────────────────────── -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
-        android:paddingTop="16dp"
-        android:paddingBottom="4dp">
+        android:paddingHorizontal="18dp"
+        android:paddingTop="18dp">
 
-        <TextView
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="🌐 语言包市场"
-            android:textColor="#FFFFFF"
-            android:textSize="20sp"
-            android:textStyle="bold" />
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="语言包市场"
+                android:textColor="@color/text_primary"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text="装好后重启服务即可在终端里直接用"
+                android:textColor="@color/text_tertiary"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnRefresh"
@@ -32,20 +45,22 @@
             android:layout_height="wrap_content"
             android:insetTop="0dp"
             android:insetBottom="0dp"
+            android:letterSpacing="0"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
             android:text="刷新"
-            android:textColor="#4FC3F7" />
+            android:textColor="@color/accent_bright"
+            android:textSize="13sp" />
     </LinearLayout>
 
-    <!-- 存储占用卡片 -->
+    <!-- ── 存储卡 ─────────────────────────────────────────── -->
     <com.google.android.material.card.MaterialCardView
+        style="@style/Widget.TermuxVSCode.Card"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginHorizontal="16dp"
-        android:layout_marginTop="8dp"
-        app:cardBackgroundColor="#252526"
-        app:cardCornerRadius="12dp"
-        app:strokeColor="#3C3C3C"
-        app:strokeWidth="1dp">
+        android:layout_marginHorizontal="18dp"
+        android:layout_marginTop="14dp"
+        app:cardCornerRadius="14dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -53,49 +68,76 @@
             android:orientation="vertical"
             android:padding="14dp">
 
-            <TextView
-                android:id="@+id/tvStorage"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="📊 存储占用统计中…"
-                android:textColor="#E0E0E0"
-                android:textSize="15sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvStorage"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="存储占用统计中…"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="语言包"
+                    android:textColor="@color/text_tertiary"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <ProgressBar
+                android:id="@+id/pbStorage"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="4dp"
+                android:layout_marginTop="10dp"
+                android:max="100"
+                android:progress="0"
+                android:progressBackgroundTint="#222222"
+                android:progressTint="@color/accent_bright" />
 
             <TextView
                 android:id="@+id/tvStorageHint"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="8dp"
                 android:text="已安装 0 个语言包"
-                android:textColor="#888888"
-                android:textSize="12sp" />
+                android:textColor="@color/text_tertiary"
+                android:textSize="11sp" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="12dp"
                 android:orientation="horizontal">
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnCleanCache"
+                    style="@style/Widget.TermuxVSCode.Button.Outlined"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="4dp"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="5dp"
                     android:layout_weight="1"
-                    android:text="🧹 清理垃圾"
-                    android:textSize="13sp"
-                    app:backgroundTint="#455A64" />
+                    android:text="清理缓存" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnImportLocal"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="4dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="5dp"
                     android:layout_weight="1"
-                    android:text="📦 本地导入"
+                    android:letterSpacing="0"
+                    android:text="本地导入"
                     android:textSize="13sp"
-                    app:backgroundTint="#4CAF50" />
+                    app:backgroundTint="@color/accent"
+                    app:cornerRadius="12dp" />
             </LinearLayout>
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
@@ -104,10 +146,20 @@
         android:id="@+id/pbLoading"
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
-        android:layout_height="3dp"
-        android:layout_marginTop="8dp"
+        android:layout_height="2dp"
+        android:layout_marginTop="12dp"
         android:indeterminate="true"
+        android:indeterminateTint="@color/accent_bright"
         android:visibility="gone" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="22dp"
+        android:layout_marginTop="18dp"
+        android:layout_marginBottom="8dp"
+        android:text="可用语言包"
+        android:textAppearance="@style/TextAppearance.TermuxVSCode.Section" />
 
     <TextView
         android:id="@+id/tvEmpty"
@@ -116,27 +168,27 @@
         android:layout_marginTop="24dp"
         android:gravity="center"
         android:text="清单为空，请检查网络或 assets/languages.json"
-        android:textColor="#888888"
-        android:textSize="13sp"
+        android:textColor="@color/text_tertiary"
+        android:textSize="12sp"
         android:visibility="gone" />
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/rvLanguages"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
         android:layout_weight="1"
         android:clipToPadding="false"
-        android:paddingHorizontal="16dp"
-        android:paddingBottom="8dp" />
+        android:paddingHorizontal="18dp"
+        android:paddingBottom="8dp"
+        android:scrollbars="none" />
 
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#1A1A1A"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="8dp"
+        android:background="@color/bg_surface"
+        android:paddingHorizontal="18dp"
+        android:paddingVertical="10dp"
         android:text="提示：安装 / 卸载后需重启服务，新的 PATH 才会注入终端"
-        android:textColor="#666666"
+        android:textColor="@color/text_tertiary"
         android:textSize="11sp" />
 </LinearLayout>

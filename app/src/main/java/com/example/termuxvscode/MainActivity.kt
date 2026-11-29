@@ -9,6 +9,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +18,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.res.ResourcesCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.TextInputEditText
 import java.io.File
@@ -32,13 +35,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var tvIpAddress: TextView
     private lateinit var tvLog: TextView
+    private lateinit var tvVersion: TextView
+    private lateinit var statusDot: View
     private lateinit var etPassword: TextInputEditText
     private lateinit var etWorkspace: TextInputEditText
     private lateinit var btnOpen: MaterialButton
     private lateinit var btnRestart: MaterialButton
     private lateinit var btnReset: MaterialButton
-    private lateinit var btnLangStore: MaterialButton
-    private lateinit var btnMarket: MaterialButton
+    private lateinit var btnLangStore: View
+    private lateinit var btnMarket: View
+    private lateinit var logScroll: ScrollView
 
     private var localIp = ""
     private lateinit var prefs: android.content.SharedPreferences
@@ -57,6 +63,8 @@ class MainActivity : AppCompatActivity() {
         tvStatus = findViewById(R.id.tvStatus)
         tvIpAddress = findViewById(R.id.tvIpAddress)
         tvLog = findViewById(R.id.tvLog)
+        tvVersion = findViewById(R.id.tvVersion)
+        statusDot = findViewById(R.id.statusDot)
         etPassword = findViewById(R.id.etPassword)
         etWorkspace = findViewById(R.id.etWorkspace)
         btnOpen = findViewById(R.id.btnOpen)
@@ -64,6 +72,20 @@ class MainActivity : AppCompatActivity() {
         btnReset = findViewById(R.id.btnReset)
         btnLangStore = findViewById(R.id.btnLangStore)
         btnMarket = findViewById(R.id.btnMarket)
+        logScroll = findViewById(R.id.logScroll)
+
+        tvVersion.text = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull()?.let { "v$it" } ?: "v—"
+
+        findViewById<TextView>(R.id.btnCopyLog).setOnClickListener {
+            val clip = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clip.setPrimaryClip(ClipData.newPlainText("log", tvLog.text))
+            Toast.makeText(this, "日志已复制", Toast.LENGTH_SHORT).show()
+        }
+        findViewById<TextView>(R.id.btnClearLog).setOnClickListener {
+            tvLog.text = "日志已清空…"
+        }
 
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         etPassword.setText(prefs.getString("pwd", "admin123"))
@@ -94,7 +116,7 @@ class MainActivity : AppCompatActivity() {
                         openBrowser()
                     } else {
                         Toast.makeText(this, "检测到服务已停止，正在重启...", Toast.LENGTH_SHORT).show()
-                        tvLog.append("\n[警告] 服务已断开，正在重启...\n")
+                        appendLog("[警告] 服务已断开，正在重启…")
                         restartService()
                     }
                 }
@@ -112,9 +134,8 @@ class MainActivity : AppCompatActivity() {
                     stopService(Intent(this, ServerService::class.java))
                     File(filesDir, "code-server").deleteRecursively()
                     Toast.makeText(this, "环境已重置", Toast.LENGTH_SHORT).show()
-                    tvStatus.text = "等待启动"
-                    tvStatus.setTextColor(0xFFFF9800.toInt())
-                    tvLog.text = "环境已重置...\n"
+                    setStatus("等待启动", 0xFFD29922.toInt())
+                    setLog("环境已重置…")
                     btnOpen.isEnabled = false
                     btnRestart.isEnabled = true
                 }
@@ -128,6 +149,10 @@ class MainActivity : AppCompatActivity() {
 
         btnMarket.setOnClickListener {
             startActivity(Intent(this, LanguageStoreActivity::class.java))
+        }
+
+        findViewById<View>(R.id.btnPlugins).setOnClickListener {
+            startActivity(Intent(this, PluginsActivity::class.java))
         }
 
         if (ServerManager.isRunning) updateUiRunning()
@@ -154,12 +179,12 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("安装") { _, _ ->
                 val langName = input.text.toString().trim().lowercase()
                 if (langName.isNotBlank()) {
-                    tvLog.text = "准备安装 $langName...\n"
+                    setLog("准备安装 $langName…")
                     LanguageInstaller.installFromUri(
                         context = this,
                         uri = uri,
                         langName = langName,
-                        onLog = { msg -> runOnUiThread { tvLog.append("$msg\n") } },
+                        onLog = { msg -> runOnUiThread { appendLog(msg) } },
                         onDone = { success, reason ->
                             runOnUiThread {
                                 if (success) {
@@ -188,7 +213,7 @@ class MainActivity : AppCompatActivity() {
         val ws = etWorkspace.text.toString().ifBlank { "/storage/emulated/0/Code" }
         prefs.edit().putString("pwd", pwd).putString("ws", ws).apply()
 
-        tvLog.text = "正在重启服务...\n"
+        setLog("正在重启服务…")
         ServerManager.stop()
         stopService(Intent(this, ServerService::class.java))
         checkPermissionsAndStart()
@@ -262,11 +287,10 @@ class MainActivity : AppCompatActivity() {
                     break
                 } else if (!ServerManager.isStarting) {
                     runOnUiThread {
-                        tvStatus.text = "启动失败或已停止"
-                        tvStatus.setTextColor(0xFFF44336.toInt())
+                        setStatus("启动失败或已停止", 0xFFF85149.toInt())
                         btnOpen.isEnabled = false
                         btnRestart.isEnabled = true
-                        if (ServerManager.lastError.isNotEmpty()) tvLog.append("\n${ServerManager.lastError}\n")
+                        if (ServerManager.lastError.isNotEmpty()) appendLog(ServerManager.lastError)
                     }
                     break
                 }
@@ -274,17 +298,32 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    /** 状态文字与左侧圆点同色，避免两个色系打架 */
+    private fun setStatus(text: String, color: Int) {
+        tvStatus.text = text
+        tvStatus.setTextColor(color)
+        statusDot.backgroundTintList = android.content.res.ColorStateList.valueOf(color)
+    }
+
+    private fun setLog(text: String) {
+        tvLog.text = text
+        logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun appendLog(line: String) {
+        tvLog.append("$line\n")
+        logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
     private fun updateUiStarting() {
-        tvStatus.text = "正在启动..."
-        tvStatus.setTextColor(0xFFFF9800.toInt())
+        setStatus("正在启动…", 0xFFD29922.toInt())
         btnOpen.isEnabled = false
         btnRestart.isEnabled = false
     }
 
     private fun updateUiRunning() {
         localIp = ServerManager.getLocalIpAddress() ?: "未知 IP"
-        tvStatus.text = "运行中"
-        tvStatus.setTextColor(0xFF4CAF50.toInt())
+        setStatus("运行中", 0xFF3FB950.toInt())
         tvIpAddress.text = "http://$localIp:8080"
         btnOpen.isEnabled = true
         btnRestart.isEnabled = true

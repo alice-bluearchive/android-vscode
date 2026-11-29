@@ -42,13 +42,17 @@ class LanguageStoreActivity : AppCompatActivity() {
 
     private lateinit var tvStorage: TextView
     private lateinit var tvStorageHint: TextView
+    private lateinit var pbStorage: ProgressBar
     private lateinit var pbLoading: ProgressBar
     private lateinit var tvEmpty: TextView
 
     private val importLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) promptNameAndImport(uri)
+            if (uri != null) promptNameAndImport(uri) else pendingImportId = null
         }
+
+    /** 从某一行的「本地导入」进来时记住目标 id，用作目录名默认值 */
+    private var pendingImportId: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,6 +60,7 @@ class LanguageStoreActivity : AppCompatActivity() {
 
         tvStorage = findViewById(R.id.tvStorage)
         tvStorageHint = findViewById(R.id.tvStorageHint)
+        pbStorage = findViewById(R.id.pbStorage)
         pbLoading = findViewById(R.id.pbLoading)
         tvEmpty = findViewById(R.id.tvEmpty)
 
@@ -68,6 +73,7 @@ class LanguageStoreActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnRefresh).setOnClickListener { loadCatalog(showToast = true) }
         findViewById<MaterialButton>(R.id.btnCleanCache).setOnClickListener { doCleanCache() }
         findViewById<MaterialButton>(R.id.btnImportLocal).setOnClickListener {
+            pendingImportId = null
             importLauncher.launch(arrayOf("*/*"))
         }
 
@@ -187,7 +193,24 @@ class LanguageStoreActivity : AppCompatActivity() {
     private fun showInstallDialog(row: LanguageAdapter.RowState) {
         val c = row.config
         if (!c.canDownload) {
-            Toast.makeText(this, "该语言包暂无下载地址", Toast.LENGTH_SHORT).show()
+            // 没有托管地址的语言包（如 C 工具链，体积太大不适合放 Release）走本地导入：
+            // 直接拉起文件选择器，省得用户自己去找入口再猜目录名
+            AlertDialog.Builder(this)
+                .setTitle("安装 ${c.name}")
+                .setMessage(
+                    buildString {
+                        appendLine("版本：${c.version}")
+                        appendLine("该语言包未托管在线地址（体积较大）。")
+                        appendLine()
+                        append("请选择已下载的 ${c.id}-langpack.tar.gz，将解压到 langs/${c.id}。")
+                    }
+                )
+                .setPositiveButton("选择本地文件") { _, _ ->
+                    pendingImportId = c.id
+                    importLauncher.launch(arrayOf("*/*"))
+                }
+                .setNegativeButton("取消", null)
+                .show()
             return
         }
         val mirror = DownloadMirror.labelFor(DownloadMirror.primaryUrl(c.downloadUrl))
@@ -322,7 +345,10 @@ class LanguageStoreActivity : AppCompatActivity() {
     // ── 本地导入 ───────────────────────────────────────────────────────────
 
     private fun promptNameAndImport(uri: Uri) {
-        val input = TextInputEditText(this).apply { hint = "例如: python, go" }
+        val input = TextInputEditText(this).apply {
+            hint = "例如: python, go"
+            setText(pendingImportId.orEmpty())
+        }
         val container = android.widget.FrameLayout(this)
         val params = android.widget.FrameLayout.LayoutParams(
             android.view.ViewGroup.LayoutParams.MATCH_PARENT,
@@ -337,6 +363,7 @@ class LanguageStoreActivity : AppCompatActivity() {
             .setView(container)
             .setPositiveButton("安装") { _, _ ->
                 val name = input.text.toString().trim().lowercase()
+                pendingImportId = null
                 if (name.isBlank()) {
                     Toast.makeText(this, "名称不能为空", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton

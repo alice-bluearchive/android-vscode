@@ -8,3 +8,8 @@ local.properties
 *.tar.gz
 .tmp-gv/
 dist/
+
+# 语言包构建中间产物（deb 缓存 / 打好的 tar.gz / pyc）
+tools/_c/
+tools/_work/
+__pycache__/
