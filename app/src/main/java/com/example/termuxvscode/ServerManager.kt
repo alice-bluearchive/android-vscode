@@ -161,11 +161,13 @@ object ServerManager {
      * 失败就逐级后退，最后退到 App 私有目录，避免 code-server 起来了却建不了文件。
      */
     private fun prepareWorkspace(context: Context, requested: String, onLog: (String) -> Unit): String {
-        val fallback = File(context.filesDir, "workspace").absolutePath
+        // 默认落在私有目录：共享存储是 noexec 挂载，编译产物在那里根本跑不起来，
+        // 而 clang 编译本身完全正常，报错只出现在执行那一刻，非常有迷惑性。
+        val privateWs = WorkspacePaths.privateDir(context)
         val candidates = buildList {
             if (requested.isNotBlank()) add(requested.trim())
+            add(privateWs)
             add("/storage/emulated/0/Code")
-            add(fallback)
         }.distinct()
 
         candidates.forEachIndexed { index, path ->
@@ -176,13 +178,18 @@ object ServerManager {
                 probe.writeText("ok")
                 probe.delete()
                 if (index > 0) onLog("⚠️ 原工作区不可写，改用 $path")
+                if (WorkspacePaths.isNoExec(path)) {
+                    onLog("⚠️ 工作区位于共享存储，该挂载点禁止执行程序（noexec）")
+                    onLog("   现象：clang 编译成功，但 ./程序 报 Permission denied，且 chmod +x 无效")
+                    onLog("   如需直接运行编译产物，请把工作区改为：$privateWs")
+                }
                 return dir.absolutePath
             } catch (e: Exception) {
                 onLog("⚠️ 工作区 $path 不可用：${e.message}")
             }
         }
         // 连私有目录都写不了就没什么可退的了，仍返回路径让 node 自己报错
-        return fallback
+        return privateWs
     }
 
     private fun error(msg: String, onError: (String) -> Unit) {

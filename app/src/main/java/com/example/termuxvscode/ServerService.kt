@@ -38,7 +38,7 @@ class ServerService : Service() {
         }
 
         val pwd = intent?.getStringExtra("pwd") ?: "admin123"
-        val ws = intent?.getStringExtra("ws") ?: "/storage/emulated/0/Code"
+        val ws = intent?.getStringExtra("ws") ?: WorkspacePaths.default(this)
 
         ServerManager.start(
             context = this,

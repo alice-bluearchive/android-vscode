@@ -244,10 +244,19 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
-                        android:text="/storage/emulated/0/Code"
+                        android:hint="应用私有目录（可执行编译产物）"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
                 </com.google.android.material.textfield.TextInputLayout>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:lineSpacingExtra="2dp"
+                    android:text="共享存储（/sdcard）不允许执行程序：clang 能编译，但产物 ./a.out 会报 Permission denied，chmod 也无效。要直接运行请用私有目录。"
+                    android:textColor="@color/text_tertiary"
+                    android:textSize="11sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

@@ -89,7 +89,28 @@ class MainActivity : AppCompatActivity() {
 
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         etPassword.setText(prefs.getString("pwd", "admin123"))
-        etWorkspace.setText(prefs.getString("ws", "/storage/emulated/0/Code"))
+
+        // 旧版本默认把工作区放在 /storage/emulated/0/Code，那是 noexec 挂载点：
+        // clang 编译正常，但产物执行时报 Permission denied 且 chmod +x 无效。
+        // 只在「用户从没改过、还停在旧默认值」时切换一次，旧目录本身不动。
+        val defaultWs = WorkspacePaths.default(this)
+        val savedWs = prefs.getString("ws", null)
+        val ws = when {
+            savedWs.isNullOrBlank() -> defaultWs
+            savedWs == WorkspacePaths.LEGACY_DEFAULT && !prefs.getBoolean("ws_migrated", false) -> {
+                prefs.edit().putString("ws", defaultWs).putBoolean("ws_migrated", true).apply()
+                defaultWs
+            }
+            else -> savedWs
+        }
+        etWorkspace.setText(ws)
+        if (ws == defaultWs && savedWs == WorkspacePaths.LEGACY_DEFAULT) {
+            setLog(
+                "工作区已切到私有目录（共享存储不可执行编译产物）。\n" +
+                    "旧文件仍在 ${WorkspacePaths.LEGACY_DEFAULT}，需要的话在终端里拷过来：\n" +
+                    "cp -r ${WorkspacePaths.LEGACY_DEFAULT}/. $ws/"
+            )
+        }
 
         tvIpAddress.setOnClickListener {
             if (localIp.isNotEmpty()) {
@@ -210,7 +231,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun restartService() {
         val pwd = etPassword.text.toString().ifBlank { "admin123" }
-        val ws = etWorkspace.text.toString().ifBlank { "/storage/emulated/0/Code" }
+        val ws = etWorkspace.text.toString().ifBlank { WorkspacePaths.default(this) }
         prefs.edit().putString("pwd", pwd).putString("ws", ws).apply()
 
         setLog("正在重启服务…")

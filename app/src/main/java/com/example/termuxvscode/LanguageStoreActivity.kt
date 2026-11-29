@@ -435,7 +435,7 @@ class LanguageStoreActivity : AppCompatActivity() {
         stopService(Intent(this, ServerService::class.java))
         val i = Intent(this, ServerService::class.java).apply {
             putExtra("pwd", prefs.getString("pwd", "admin123"))
-            putExtra("ws", prefs.getString("ws", "/storage/emulated/0/Code"))
+            putExtra("ws", prefs.getString("ws", WorkspacePaths.default(this@LanguageStoreActivity)))
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
         Toast.makeText(this, "服务正在重启…", Toast.LENGTH_SHORT).show()
