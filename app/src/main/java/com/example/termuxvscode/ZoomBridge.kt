@@ -194,21 +194,55 @@ object ZoomBridge {
     try { x.send(); } catch (e) { setTimeout(poll, 2000); }
   }
 
-  // ── 软键盘：窗口变矮时把光标行滚回可视区 ──────────────────────────
-  // xterm 的隐藏 textarea 就贴在光标位置，对它 scrollIntoView 会让
-  // .xterm-viewport 滚到那一行。窗口高度骤减（键盘弹出）时触发，
-  // 这样「正在输入的行」不会被键盘挡住。
-  var lastVH = window.innerHeight;
-  window.addEventListener('resize', function () {
-    var h = window.innerHeight;
-    if (h < lastVH - 60) {
+  // ── 软键盘：让 workbench 跟上真实可视高度 ────────────────────────
+  // 症状：键盘弹出后，编辑器把整个视口占满，底部状态栏和终端面板都跑到
+  // 视口外面去了 —— 说明页面仍按「屏幕高度」在布局，没有跟着窗口缩小。
+  //
+  // GeckoView 在桌面 viewport 模式下，window.innerHeight 未必随软键盘变化，
+  // 但 visualViewport.height 一定反映真实可视区域，用它兜住：
+  // 把 .monaco-workbench 的高度钉在可视高度上，VS Code 的 flex 布局会重排，
+  // 状态栏和面板自然回到视口内。
+  var lastVV = -1;
+  function syncViewportHeight() {
+    var vv = window.visualViewport;
+    var h = Math.round(vv ? vv.height : window.innerHeight);
+    if (!h || h < 120) { return; }
+    var wb = document.querySelector('.monaco-workbench');
+    if (wb && wb.__tsH !== h) {
+      wb.__tsH = h;
+      wb.style.setProperty('height', h + 'px', 'important');
+      wb.style.setProperty('max-height', h + 'px', 'important');
+    }
+
+    // 键盘收起/弹出时把终端光标行滚回可视区：xterm 的隐藏 textarea
+    // 一直贴在光标位置，对它 scrollIntoView 就等于滚动终端视口。
+    if (lastVV > 0 && h < lastVV - 60) {
       var ae = document.activeElement;
       if (ae && ae.closest && ae.closest('.xterm')) {
         try { ae.scrollIntoView({ block: 'nearest' }); } catch (e) {}
       }
     }
-    lastVH = h;
-  });
+    lastVV = h;
+
+    // 调试角标：排查键盘问题时需要知道这两个值到底变没变
+    var badge = document.getElementById('__tsvh');
+    if (!badge) {
+      badge = document.createElement('div');
+      badge.id = '__tsvh';
+      badge.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:2147483647;' +
+        'font:10px/1.4 monospace;color:#7fb3d5;background:rgba(0,0,0,.45);' +
+        'padding:2px 5px;border-radius:4px;pointer-events:none;opacity:.75';
+      document.body.appendChild(badge);
+    }
+    badge.textContent = 'vv=' + h + ' ih=' + window.innerHeight;
+  }
+
+  [0, 120, 400, 800].forEach(function (d) { setTimeout(syncViewportHeight, d); });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncViewportHeight);
+  }
+  window.addEventListener('resize', syncViewportHeight);
+  setInterval(syncViewportHeight, 500);
 
   function start() { setTimeout(poll, 350); }
   if (document.readyState === 'complete' || document.readyState === 'interactive') {
