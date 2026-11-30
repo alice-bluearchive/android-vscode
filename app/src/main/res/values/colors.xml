@@ -21,4 +21,7 @@
     <color name="ok">#3FB950</color>
     <color name="warn">#D29922</color>
     <color name="error">#F85149</color>
+
+    <!-- 启动图标底色（VS Code 蓝） -->
+    <color name="ic_launcher_background">#007ACC</color>
 </resources>

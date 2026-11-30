@@ -51,6 +51,19 @@ object ZoomBridge {
     private const val SCRIPT_NAME = "__tszoom.js"
     private const val VALUE_NAME = "__tszoom.txt"
 
+    /**
+     * 注入脚本的版本号，**改了 [BRIDGE_JS] 就必须 +1**。
+     *
+     * code-server 给 /static 下的文件下发 `Cache-Control: public, max-age=31536000`
+     * （一年）。脚本用固定 URL 加载的话，第一次之后 Gecko 再也不会重新拉取 ——
+     * 于是磁盘上的 __tszoom.js 明明更新了，页面里跑的永远是那份老脚本。
+     * 之前几版键盘适配和快捷键「怎么改都没反应」就是这个原因（缩放能一直正常，
+     * 因为那是最早那版脚本本来就有的功能）。
+     *
+     * 带 ?v=N 就换了个 URL，缓存失效。
+     */
+    private const val SCRIPT_REV = 8
+
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
 
@@ -110,17 +123,24 @@ object ZoomBridge {
 
             val html = workbenchHtml(ctx)
             val text = html.readText()
-            if (!text.contains(MARK)) {
-                // WORKBENCH_WEB_BASE_URL 是模板自带的占位符（值为 /static），
-                // code-server 渲染时会把所有 {{KEY}} 全局替换，所以这里能拿到正确前缀。
-                val tag = "$MARK<script src=\"{{WORKBENCH_WEB_BASE_URL}}/out/$SCRIPT_NAME\"></script>"
+            // WORKBENCH_WEB_BASE_URL 是模板自带的占位符（值为 /static），
+            // code-server 渲染时会把所有 {{KEY}} 全局替换，所以这里能拿到正确前缀。
+            val tag = "$MARK<script src=\"{{WORKBENCH_WEB_BASE_URL}}/out/$SCRIPT_NAME?v=$SCRIPT_REV\"></script>"
+            if (!text.contains(tag)) {
+                // 先剪掉旧版本注入（包括没有 ?v= 的老格式），再插新的
+                val stripped = text.replace(
+                    Regex(Regex.escape(MARK) + "<script[^>]*></script>"),
+                    ""
+                )
                 val patched = when {
-                    text.contains("</head>") -> text.replace("</head>", "$tag</head>")
-                    text.contains("</html>") -> text.replace("</html>", "$tag</html>")
-                    else -> text + tag
+                    stripped.contains("</head>") -> stripped.replace("</head>", "$tag</head>")
+                    stripped.contains("</html>") -> stripped.replace("</html>", "$tag</html>")
+                    else -> stripped + tag
                 }
-                html.writeText(patched)
-                changed = true
+                if (patched != text) {
+                    html.writeText(patched)
+                    changed = true
+                }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "注入缩放桥失败", t)
@@ -360,29 +380,44 @@ object ZoomBridge {
   };
   var TEXT = { pipe: '|', tilde: '~', slash: '/', dash: '-', underscore: '_' };
 
+  // 兜底用的原始字节：xterm 的 input 事件会把 textarea.value 原样送进 pty，
+  // 这条路完全不依赖按键映射，合成 KeyboardEvent 没被接住时用它。
+  var RAW = {
+    esc: '\u001b', tab: '\t',
+    ctrlc: '\u0003', ctrld: '\u0004', ctrll: '\u000c', ctrlz: '\u001a',
+    up: '\u001b[A', down: '\u001b[B', right: '\u001b[C', left: '\u001b[D'
+  };
+
+  function inject(t, s) {
+    try {
+      t.value = s;
+      t.dispatchEvent(new InputEvent('input', {
+        data: s, inputType: 'insertText', bubbles: true
+      }));
+      t.value = '';
+    } catch (e) {}
+  }
+
   function runCmd(name) {
     var t = termTextarea();
     if (!t) { return; }
     try { t.focus(); } catch (e) {}
+
+    var ch = TEXT[name];
+    if (ch !== undefined) { inject(t, ch); return; }
+
     var k = KEYS[name];
+    var handled = false;
     if (k) {
       var opt = {
         key: k[0], code: k[1], keyCode: k[2], which: k[2],
         ctrlKey: k[3], bubbles: true, cancelable: true
       };
-      try { t.dispatchEvent(new KeyboardEvent('keydown', opt)); } catch (e) {}
+      // dispatchEvent 返回 false = xterm 调了 preventDefault，说明它认这个按键
+      try { handled = !t.dispatchEvent(new KeyboardEvent('keydown', opt)); } catch (e) {}
       try { t.dispatchEvent(new KeyboardEvent('keyup', opt)); } catch (e) {}
-      return;
     }
-    var ch = TEXT[name];
-    if (ch === undefined) { return; }
-    try {
-      t.value = ch;
-      t.dispatchEvent(new InputEvent('input', {
-        data: ch, inputType: 'insertText', bubbles: true
-      }));
-      t.value = '';
-    } catch (e) {}
+    if (!handled && RAW[name] !== undefined) { inject(t, RAW[name]); }
   }
 
   // ── 终端：双击才输入 ─────────────────────────────────────────────────
