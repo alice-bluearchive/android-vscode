@@ -36,7 +36,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="end|bottom"
         android:layout_marginEnd="14dp"
-        android:layout_marginBottom="18dp"
+        android:layout_marginBottom="62dp"
         android:gravity="end"
         android:orientation="vertical">
 
@@ -107,10 +107,11 @@
     </LinearLayout>
 
     <!--
-        终端快捷键条：键盘弹起时才出现，固定在键盘正上方。
-        安卓软键盘没有 Esc / Tab / Ctrl / 方向键，终端里这些是刚需
-        （Ctrl+C 中断、Tab 补全、↑ 翻历史）。按键通过注入脚本合成
-        keydown / input 事件送到 xterm，不依赖系统按键分发。
+        终端快捷键条：常驻在底部。
+        Ctrl / Alt / Shift 三个修饰键一直可见（点一下锁存，套到下一次输入上）；
+        Esc / Tab / 方向键 / 符号只在软键盘弹起时出现。
+        按键不走系统按键分发（GeckoView 收不到），而是把命令名写进一个轮询文件，
+        由页面注入的脚本合成事件送到 xterm —— 与缩放、键盘适配共用同一条通道。
     -->
     <HorizontalScrollView
         android:id="@+id/keyBar"
@@ -119,8 +120,7 @@
         android:layout_gravity="bottom"
         android:background="#F0181818"
         android:fillViewport="true"
-        android:scrollbars="none"
-        android:visibility="gone">
+        android:scrollbars="none">
 
         <LinearLayout
             android:layout_width="wrap_content"
@@ -128,6 +128,53 @@
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="6dp">
+
+            <TextView
+                android:id="@+id/btnModCtrl"
+                android:focusable="false"
+                android:layout_width="46dp"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="Ctrl"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnModAlt"
+                android:focusable="false"
+                android:layout_width="46dp"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="Alt"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnModShift"
+                android:focusable="false"
+                android:layout_width="52dp"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="10dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center"
+                android:text="Shift"
+                android:textColor="#D8D8D8"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:id="@+id/keyGroup"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
 
             <TextView
                 android:id="@+id/btnKeyEsc"
@@ -270,6 +317,7 @@
                 android:text="-"
                 android:textColor="#D8D8D8"
                 android:textSize="13sp" />
+            </LinearLayout>
         </LinearLayout>
     </HorizontalScrollView>
 

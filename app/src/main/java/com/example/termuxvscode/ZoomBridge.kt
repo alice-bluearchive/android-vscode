@@ -38,6 +38,9 @@ import kotlin.math.roundToInt
  * 结果下半截被裁掉，压多少就裁多少，下方还留一条空白。整体平移则没有这些副作用 ——
  * 布局、行数、滚动位置全都不动，只是整体挪一段距离。
  *
+ * 唯一的例外是**常驻快捷键条**：它在 App 层把 GeckoView 缩短，让页面自己按新
+ * viewport 重排。平移会把顶部标题栏裁掉一条，而常驻条天天都在，裁掉就回不来。
+ *
  * App 侧只需要改一个几字节的文本文件，页面 0.5 秒内自动跟随：不 reload、不掉终端会话、
  * 不打断正在跑的编译。
  */
@@ -62,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 9
+    private const val SCRIPT_REV = 10
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -73,6 +76,16 @@ object ZoomBridge {
      */
     @Volatile
     private var viewRatio = 1f
+
+    /**
+     * 「只让出常驻快捷键条」时的比例。
+     *
+     * 快捷键条已经改成常驻（Ctrl / Alt / Shift 一直在），页面即便键盘收着也得
+     * 让出这条的高度，否则 VS Code 状态栏被它压住。键盘弹起时用 [viewRatio]，
+     * 平时用这个值，两者都由 App 算好一起写进文件。
+     */
+    @Volatile
+    private var idleRatio = 1f
 
     /** 与 VS Code 的 window.zoomLevel 一致：每级 1.2 倍 */
     const val STEP = 1.2f
@@ -118,7 +131,7 @@ object ZoomBridge {
 
             val vf = valueFile(ctx)
             if (!vf.isFile || vf.length() == 0L) {
-                vf.writeText(fmt(savedFactor(ctx)) + ";" + fmt(viewRatio))
+                vf.writeText(fmt(savedFactor(ctx)) + ";" + fmt(viewRatio) + ";" + fmt(idleRatio))
             }
 
             val html = workbenchHtml(ctx)
@@ -170,28 +183,30 @@ object ZoomBridge {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putFloat(KEY_FACTOR, f).apply()
         // 页面轮询这个文件，写完即生效；解压目录丢了也不过是 no-op
-        writeValue(ctx, f, viewRatio)
+        writeValue(ctx, f, viewRatio, idleRatio)
         return f
     }
 
     // ── 可视高度（软键盘） ─────────────────────────────────────────────────
 
     /**
-     * 当前可视区域占整窗的比例，1 = 键盘收起。
+     * 页面布局的两个输入：键盘弹出后的可用比例，以及「只让出常驻快捷键条」的比例。
      *
-     * 这是整套键盘适配的**输入**：页面自己拿不到真实可视高度（GeckoView 在桌面
-     * viewport 模式下 `innerHeight` / `visualViewport.height` 都不随软键盘变化，
-     * 前几版就是卡在这一步），只有 App 侧能从 window 的可见 frame 算出
-     * 「键盘吃掉了多少」，再喂给页面。
-     *
-     * 只写文件，页面 0.5 秒内自己重排，不刷新、不掉终端会话。
+     * 两个都要传：快捷键条改成常驻之后，键盘收着时页面也得让出那一条，
+     * 否则 VS Code 的状态栏会被条子压住。分开传才能让页面按焦点选择用哪个 ——
+     * 焦点在终端就用键盘比例（躲键盘），在编辑区就用常驻条比例（只躲条子），
+     * 正常写代码时界面不会被键盘推走。
      */
-    fun setVisibleRatio(ctx: Context, ratio: Float) {
+    fun setLayout(ctx: Context, ratio: Float, idle: Float) {
         val r = ratio.coerceIn(0.15f, 1f)
-        if (kotlin.math.abs(r - viewRatio) < 0.002f) return
+        val d = idle.coerceIn(0.15f, 1f)
+        val same = kotlin.math.abs(r - viewRatio) < 0.002f &&
+            kotlin.math.abs(d - idleRatio) < 0.002f
         viewRatio = r
+        idleRatio = d
+        if (same) return
         if (!isAvailable(ctx)) return
-        writeValue(ctx, savedFactor(ctx), r)
+        writeValue(ctx, savedFactor(ctx), r, d)
     }
 
     /** 页面读不到文件时，用来判断「是不是根本没轮到 App 传值」 */
@@ -216,12 +231,12 @@ object ZoomBridge {
             while (pending.size > 24) pending.removeAt(0)
         }
         if (!isAvailable(ctx)) return
-        writeValue(ctx, savedFactor(ctx), viewRatio)
+        writeValue(ctx, savedFactor(ctx), viewRatio, idleRatio)
     }
 
-    private fun writeValue(ctx: Context, factor: Float, ratio: Float) {
+    private fun writeValue(ctx: Context, factor: Float, ratio: Float, idle: Float) {
         val sb = StringBuilder()
-        sb.append(fmt(factor)).append(';').append(fmt(ratio))
+        sb.append(fmt(factor)).append(';').append(fmt(ratio)).append(';').append(fmt(idle))
         synchronized(pending) { pending.forEach { sb.append('\n').append(it) } }
         runCatching { valueFile(ctx).writeText(sb.toString()) }
             .onFailure { Log.w(TAG, "写显示参数失败", it) }
@@ -270,7 +285,8 @@ object ZoomBridge {
   // 不做「按光标位置」的精细计算：键盘一出现就整体让位，编译区、终端、面板
   // 一视同仁。上移量用闭环方式算 —— 量出页面底边现在在哪，让它落在
   // 「键盘顶边（有快捷键条时是条子上沿）」上，所以底边一定对齐，不留白不重叠。
-  var ratio = 1;
+  var ratio = 1;      // 键盘弹出后的可用比例（躲避键盘 + 常驻条）
+  var idle = 1;       // 键盘收起时的可用比例（只躲常驻快捷键条）
   var lastShift = -1;
   var styleEl = null;
 
@@ -326,8 +342,9 @@ object ZoomBridge {
     var ih = window.innerHeight || document.documentElement.clientHeight || 0;
     if (ih < 140) { return; }
 
-    // 不在终端里就当作「没有键盘」：位移归零，页面回到原位
-    var eff = terminalFocused() ? effectiveRatio() : 1;
+    // 不在终端里就只让出常驻快捷键条，别被键盘推走 —— 正常写代码时把界面
+    // 整块推上去反而看不到正在编辑的几行。
+    var eff = terminalFocused() ? effectiveRatio() : Math.min(1, idle);
     var shift = 0;
 
     if (eff < 0.995) {
@@ -364,8 +381,10 @@ object ZoomBridge {
         'padding:2px 5px;border-radius:4px;pointer-events:none;opacity:.8';
       (document.body || document.documentElement).appendChild(b);
     }
-    b.textContent = 'r=' + ratio.toFixed(2) + ' v=' + vvRatio().toFixed(2) +
+    b.textContent = 'r=' + ratio.toFixed(2) + ' i=' + idle.toFixed(2) +
+      ' v=' + vvRatio().toFixed(2) +
       ' f=' + (terminalFocused() ? 1 : 0) +
+      ' m=' + modMask() +
       ' dy=' + Math.round(lastShift) + ' ih=' + window.innerHeight;
   }
 
@@ -402,6 +421,7 @@ object ZoomBridge {
   };
 
   function inject(t, s) {
+    if (!t) { return; }
     try {
       t.value = s;
       t.dispatchEvent(new InputEvent('input', {
@@ -411,7 +431,109 @@ object ZoomBridge {
     } catch (e) {}
   }
 
+  // ── 常驻修饰键：Ctrl / Alt / Shift ──────────────────────────────────
+  // 手机上没有物理 Ctrl，而终端里 Ctrl+C/D/Z、Alt+B/F、Shift+Tab 都是刚需。
+  // App 侧点一下 = 锁存（sticky），页面把它套到**下一次输入**上再自动松开：
+  //   Ctrl+x → x 的 ASCII 减 64（Ctrl+C = 0x03）
+  //   Alt+x  → ESC 前缀（readline 的 meta 键）
+  //   Shift  → 只影响 Tab（反向补全 ^[[Z）和字符大小写
+  // 消费完通过改 document.title 回传一次，App 的 NavigationDelegate 收得到，
+  // 借它把按钮高亮熄掉 —— GeckoView 没有 evaluateJS，这是唯一可用的反向通道。
+  var mods = { ctrl: false, alt: false, shift: false };
+  var modTimer = 0;
+
+  function modMask() {
+    return (mods.ctrl ? 1 : 0) | (mods.alt ? 2 : 0) | (mods.shift ? 4 : 0);
+  }
+
+  function notifyApp() {
+    try {
+      var keep = document.title;
+      document.title = '__tsmod:' + modMask();
+      setTimeout(function () {
+        if (document.title.indexOf('__tsmod:') === 0) { document.title = keep; }
+      }, 150);
+    } catch (e) {}
+  }
+
+  function clearMods() {
+    if (!mods.ctrl && !mods.alt && !mods.shift) { return; }
+    mods.ctrl = mods.alt = mods.shift = false;
+    clearTimeout(modTimer);
+    notifyApp();
+  }
+
+  function setMod(name, on) {
+    if (!(name in mods)) { return; }
+    mods[name] = !!on;
+    clearTimeout(modTimer);
+    if (mods.ctrl || mods.alt || mods.shift) {
+      // 页面侧兜底：App 那边也有 8 秒，这里再兜一层，免得某次通知丢了按钮一直亮
+      modTimer = setTimeout(clearMods, 8000);
+    }
+    notifyApp();
+  }
+
+  function anyMod() { return mods.ctrl || mods.alt || mods.shift; }
+
+  function translate(ch) {
+    var seq = ch;
+    if (mods.ctrl) {
+      var code = ch.toUpperCase().charCodeAt(0);
+      if (ch === ' ') { seq = '\u0000'; }                       // Ctrl+Space
+      else if (code >= 64 && code <= 95) { seq = String.fromCharCode(code - 64); }
+      else { return null; }                                     // 非 ASCII 不拦，别吃掉输入法
+    }
+    if (mods.shift && seq.length === 1) { seq = seq.toUpperCase(); }
+    if (mods.alt) { seq = '\u001b' + seq; }
+    return seq;
+  }
+
+  // 先手：软键盘在 Gecko 上通常也会派发 keydown，key 值基本准
+  window.addEventListener('keydown', function (ev) {
+    if (!anyMod()) { return; }
+    if (!terminalFocused()) { clearMods(); return; }
+    var key = ev.key || '';
+    var seq = null;
+    if (key.length === 1) {
+      seq = translate(key);
+    } else if (key === 'Tab' && mods.shift) {
+      seq = '\u001b[Z';
+    } else if (key === 'Enter' && mods.alt) {
+      seq = '\u001b\r';
+    }
+    if (seq === null) { return; }
+    var t = termTextarea();
+    if (!t) { clearMods(); return; }
+    ev.preventDefault();
+    ev.stopPropagation();
+    clearMods();            // 必须在 inject 之前清，否则合成出来的 input 会被自己接住
+    inject(t, seq);
+  }, true);
+
+  // 兜底：走 IME / 组合输入时只有 input 事件，没有可用的 keydown
+  window.addEventListener('input', function (ev) {
+    if (!anyMod()) { return; }
+    if (!terminalFocused()) { clearMods(); return; }
+    var d = ev.data;
+    if (!d) { return; }
+    var seq = translate(d.charAt(d.length - 1));
+    if (seq === null) { return; }
+    var t = ev.target;
+    ev.preventDefault();
+    ev.stopPropagation();
+    clearMods();
+    try { if (t) { t.value = ''; } } catch (e) {}
+    inject(t || termTextarea(), seq);
+  }, true);
+
   function runCmd(name) {
+    var parts = name.split(' ');
+    if (parts[0] === 'setmod') {         // 修饰键不要求终端已聚焦
+      setMod(parts[1], parts[2] === '1');
+      return;
+    }
+
     var t = termTextarea();
     if (!t) { return; }
     try { t.focus(); } catch (e) {}
@@ -475,6 +597,8 @@ object ZoomBridge {
         if (isFinite(z)) { applyZoom(z); }
         var r = parseFloat(head[1]);
         if (isFinite(r)) { ratio = Math.max(0.15, Math.min(1, r)); }
+        var i2 = parseFloat(head[2]);
+        if (isFinite(i2)) { idle = Math.max(0.15, Math.min(1, i2)); }
 
         for (var i = 1; i < lines.length; i++) {
           var line = lines[i].trim();

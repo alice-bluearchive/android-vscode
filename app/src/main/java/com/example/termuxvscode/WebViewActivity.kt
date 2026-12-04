@@ -1,10 +1,10 @@
 package com.example.termuxvscode
 
 import android.content.Context
+import android.graphics.Rect
 import android.os.Bundle
 import android.util.Log
 import android.view.HapticFeedbackConstants
-import android.graphics.Rect
 import android.view.View
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -31,6 +31,12 @@ import org.mozilla.geckoview.GeckoView
  *      所以即便按键送达，界面也不会变。
  *
  * CSS `zoom` 才是 VS Code 桌面版真正用的缩放机制，字体、行高、控件一起重排而不是位图拉伸。
+ *
+ * ## 为什么 session 要复用（白屏的根因）
+ * 早先每次 onCreate 新建 session、onDestroy 里 close。GeckoRuntime 在**最后一个 session
+ * 关闭后会把内容进程收掉**，下次再 open 新 session 时偶尔起不来 —— 界面就是一片白，
+ * 连 onPageStop 都不触发，错误框也不会出现。所以改成进程内复用同一个 session：
+ * 退出再进来是原来的页面，连终端里跑到一半的进程都还在。
  */
 class WebViewActivity : AppCompatActivity() {
 
@@ -44,8 +50,27 @@ class WebViewActivity : AppCompatActivity() {
 
         private const val PANEL_HIDE_DELAY = 5000L
 
+        /** 修饰键自动松开的时间（页面侧同样有 8 秒兜底） */
+        private const val MOD_AUTO_CLEAR_MS = 8000L
+
+        /** 页面用它把修饰键状态回传给 App，见 [ZoomBridge] 里的注入脚本 */
+        private const val TS_MOD_PREFIX = "__tsmod:"
+
         @Volatile
         private var runtime: GeckoRuntime? = null
+
+        /** 进程级复用的 session，见类注释 */
+        @Volatile
+        private var sharedSession: GeckoSession? = null
+
+        /**
+         * 上一次真正加载过的地址。
+         *
+         * GeckoSession 没有 getCurrentUri()，只能自己记：非空就说明 session 里已经
+         * 有页面了，复用时不能再 loadUri，否则用户一进来就被顶回首页。
+         */
+        @Volatile
+        private var lastVisitedUri: String? = null
 
         /** 进程级单例：GeckoRuntime 极重，重复 create 会显著拖慢启动 */
         private fun obtainRuntime(context: Context): GeckoRuntime {
@@ -61,6 +86,27 @@ class WebViewActivity : AppCompatActivity() {
                 runtime = created
                 return created
             }
+        }
+
+        private fun obtainSession(ctx: Context): GeckoSession {
+            sharedSession?.let { if (it.isOpen) return it }
+            synchronized(WebViewActivity::class.java) {
+                sharedSession?.let { if (it.isOpen) return it }
+                val s = GeckoSession()
+                s.open(obtainRuntime(ctx))
+                sharedSession = s
+                return s
+            }
+        }
+
+        /**
+         * 服务被重启 / 环境被重置后，session 里那一屏已经连不上了。
+         * 下次进编辑器要重新加载，不能直接复用这个死页面。
+         *
+         * 这里只清标记、不 close session —— close 正是白屏的成因，见类注释。
+         */
+        fun markStale() {
+            lastVisitedUri = null
         }
     }
 
@@ -85,6 +131,12 @@ class WebViewActivity : AppCompatActivity() {
     /** 本次启动刚注入了桥脚本，页面加载完要 reload 一次才吃得到 */
     private var pendingPatchReload = false
 
+    // 修饰键状态，唯一真相源在 App 侧；页面消费后通过 title 回传
+    private val modState = linkedMapOf("ctrl" to false, "alt" to false, "shift" to false)
+    private val modViews = mutableMapOf<String, TextView>()
+    private val modBackdrops = mutableMapOf<String, android.graphics.drawable.Drawable?>()
+    private var modClearTask: Runnable? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_webview)
@@ -96,10 +148,53 @@ class WebViewActivity : AppCompatActivity() {
         zoomPanel = findViewById(R.id.zoomPanel)
         tvZoomValue = findViewById(R.id.tvZoomValue)
 
-        session = GeckoSession()
+        session = obtainSession(this)
+        bindDelegates()
+
+        try {
+            geckoView.setSession(session)
+            // 首帧之前垫一层底色，别让用户看到刺眼的白
+            runCatching { geckoView.coverUntilFirstPaint(0xFF121212.toInt()) }
+        } catch (t: Throwable) {
+            Log.e(TAG, "GeckoView init failed", t)
+            showError("GeckoView 初始化失败：${t.message}\n\n本包仅含 arm64-v8a，设备需为 arm64 架构")
+            return
+        }
+
+        findViewById<MaterialButton>(R.id.btnRetry).setOnClickListener {
+            autoRetryCount = 0
+            errorBox.visibility = View.GONE
+            loadProgress.visibility = View.VISIBLE
+            session.reload()
+        }
+        findViewById<View>(R.id.btnBackHome).setOnClickListener { finish() }
+
+        // code-server 已经解压好时才可能注入；刚注入的话首屏加载完会再刷一次
+        pendingPatchReload = ZoomBridge.ensurePatched(this)
+        setupZoomControls()
+        setupKeyBar()
+        setupModKeys()
+        setupImeWatcher()
+
+        // 复用 session 时页面已经在那儿了，再 loadUri 会把用户顶回首页
+        if (lastVisitedUri.isNullOrBlank()) {
+            loadProgress.visibility = View.VISIBLE
+            session.loadUri(START_URL)
+        } else {
+            Log.i(TAG, "复用已有页面 ${lastVisitedUri}")
+            loadProgress.visibility = View.GONE
+        }
+    }
+
+    /**
+     * delegate 必须每次 onCreate 重新绑：session 是复用的，旧 delegate 抓着已经销毁的
+     * Activity，既漏内存又会在页面事件里碰到空视图。
+     */
+    private fun bindDelegates() {
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(s: GeckoSession, url: String) {
                 Log.d(TAG, "onPageStart $url")
+                lastVisitedUri = url
                 loadProgress.visibility = View.VISIBLE
                 loadProgress.progress = 0
                 errorBox.visibility = View.GONE
@@ -127,39 +222,22 @@ class WebViewActivity : AppCompatActivity() {
             }
         }
 
-        // 返回键先退网页历史：GeckoView 没有 canGoBack()，只能自己跟历史游标
-        session.historyDelegate = object : GeckoSession.HistoryDelegate {
-            override fun onHistoryStateChange(
-                s: GeckoSession,
-                list: GeckoSession.HistoryDelegate.HistoryList
-            ) {
-                canGoBack = list.currentIndex > 0
+        // 返回键先退网页历史。这里有现成的 onCanGoBack，比早先自己跟历史游标可靠。
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onCanGoBack(s: GeckoSession, back: Boolean) {
+                canGoBack = back
             }
         }
 
-        try {
-            session.open(obtainRuntime(this))
-            geckoView.setSession(session)
-        } catch (t: Throwable) {
-            Log.e(TAG, "GeckoView init failed", t)
-            showError("GeckoView 初始化失败：${t.message}\n\n本包仅含 arm64-v8a，设备需为 arm64 架构")
-            return
+        // 页面靠改 title 把「修饰键被用掉了」告诉 App —— GeckoView 没有 evaluateJS，
+        // 这是唯一一条能从页面回传状态的通道，代价是标题会闪一下（脚本 150ms 后复原）。
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(s: GeckoSession, title: String?) {
+                if (title == null || !title.startsWith(TS_MOD_PREFIX)) return
+                val mask = title.removePrefix(TS_MOD_PREFIX).trim().toIntOrNull() ?: return
+                runOnUiThread { applyModMask(mask) }
+            }
         }
-
-        findViewById<MaterialButton>(R.id.btnRetry).setOnClickListener {
-            autoRetryCount = 0
-            errorBox.visibility = View.GONE
-            loadProgress.visibility = View.VISIBLE
-            session.reload()
-        }
-        findViewById<View>(R.id.btnBackHome).setOnClickListener { finish() }
-
-        // code-server 已经解压好时才可能注入；刚注入的话首屏加载完会再刷一次
-        pendingPatchReload = ZoomBridge.ensurePatched(this)
-        setupZoomControls()
-        setupKeyBar()
-        setupImeWatcher()
-        session.loadUri(START_URL)
     }
 
     // ── 缩放 ───────────────────────────────────────────────────────────────
@@ -167,6 +245,11 @@ class WebViewActivity : AppCompatActivity() {
     private fun setupZoomControls() {
         findViewById<View>(R.id.btnZoomToggle).setOnClickListener {
             if (zoomPanel.visibility == View.VISIBLE) hideZoomPanel() else showZoomPanel()
+        }
+        // 长按：兜底菜单。万一页面白屏 / 卡死，靠「重新加载」自救
+        findViewById<View>(R.id.btnZoomToggle).setOnLongClickListener {
+            showMoreMenu()
+            true
         }
         findViewById<View>(R.id.btnZoomIn).setOnClickListener { applyZoom(up = true) }
         findViewById<View>(R.id.btnZoomOut).setOnClickListener { applyZoom(up = false) }
@@ -217,7 +300,7 @@ class WebViewActivity : AppCompatActivity() {
     // ── 终端快捷键 ─────────────────────────────────────────────────────────
 
     /**
-     * 快捷键条：安卓软键盘没有 Esc / Tab / Ctrl / 方向键，终端里这些是刚需。
+     * 快捷键条：安卓软键盘没有 Esc / Tab / 方向键，终端里这些是刚需。
      *
      * 按键不走系统按键分发（GeckoView 那条路收不到），而是把一个命令名写进
      * [ZoomBridge] 的轮询文件，由页面里的注入脚本合成 keydown / input 事件送到
@@ -247,6 +330,79 @@ class WebViewActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * 常驻修饰键：Ctrl / Alt / Shift。
+     *
+     * 手机上没有物理 Ctrl，而终端里 Ctrl+C 中断、Ctrl+D 退出、Ctrl+Z 挂起、
+     * Alt+B/F 按词移动光标、Shift+Tab 反向补全都是刚需。做法是「锁存」：
+     * 点一下键位高亮，套到**下一次输入**上再自动松开，和 Termux 的 extra keys 一致。
+     *
+     * 真正的按键合成在页面里（见 [ZoomBridge]），App 只负责状态和视觉。
+     */
+    private fun setupModKeys() {
+        val ids = mapOf(
+            "ctrl" to R.id.btnModCtrl,
+            "alt" to R.id.btnModAlt,
+            "shift" to R.id.btnModShift
+        )
+        ids.forEach { (name, id) ->
+            val v = findViewById<TextView>(id)
+            modViews[name] = v
+            modBackdrops[name] = v.background
+            v.setOnClickListener { toggleMod(name) }
+        }
+        renderMods()
+    }
+
+    private fun toggleMod(name: String) {
+        val on = modState[name] != true
+        modState[name] = on
+        ZoomBridge.sendCommand(this, "setmod $name ${if (on) 1 else 0}")
+        renderMods()
+        geckoView.requestFocus()
+        geckoView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+
+        modClearTask?.let { geckoView.removeCallbacks(it); modClearTask = null }
+        if (modState.values.any { it }) {
+            val task = Runnable { clearMods() }
+            modClearTask = task
+            geckoView.postDelayed(task, MOD_AUTO_CLEAR_MS)
+        }
+    }
+
+    private fun clearMods() {
+        if (modState.values.none { it }) return
+        modState.keys.forEach { name ->
+            modState[name] = false
+            ZoomBridge.sendCommand(this, "setmod $name 0")
+        }
+        renderMods()
+    }
+
+    /** 页面消费掉修饰键后会回传掩码：1=Ctrl 2=Alt 4=Shift */
+    private fun applyModMask(mask: Int) {
+        modState["ctrl"] = mask and 1 != 0
+        modState["alt"] = mask and 2 != 0
+        modState["shift"] = mask and 4 != 0
+        renderMods()
+        if (modState.values.none { it }) {
+            modClearTask?.let { geckoView.removeCallbacks(it); modClearTask = null }
+        }
+    }
+
+    private fun renderMods() {
+        modViews.forEach { (name, v) ->
+            val on = modState[name] == true
+            if (on) {
+                v.setBackgroundResource(R.drawable.bg_key_mod_on)
+                v.setTextColor(0xFFFFFFFF.toInt())
+            } else {
+                v.background = modBackdrops[name]
+                v.setTextColor(0xFFD8D8D8.toInt())
+            }
+        }
+    }
+
     /** 快捷键条高度（px）。布局里写死 42dp，视图还没量到时用这个兜底 */
     private fun keyBarHeightPx(): Int {
         val bar = findViewById<View>(R.id.keyBar)
@@ -272,13 +428,14 @@ class WebViewActivity : AppCompatActivity() {
      *   - 窗口真的被顶矮 → 用 View 高度差算。这时 Gecko 已经拿到更小的 viewport，
      *     页面自己会重排，只需要再让出快捷键条那一条的高度。
      *
-     * 快捷键条要贴在键盘正上方，所以「可用高度」还要再减掉它自己 —— 否则页面
-     * 会把内容排到条子底下去。
+     * 快捷键条改成常驻，所以「可用高度」**任何时候**都要减掉它 —— 不是只在键盘
+     * 弹起时减。键盘收起时页面也得让出这一条，否则 VS Code 的状态栏被它压住。
      */
     private fun setupImeWatcher() {
         val root = findViewById<View>(R.id.webRoot)
         val dock = findViewById<View>(R.id.zoomDock)
         val keyBar = findViewById<View>(R.id.keyBar)
+        val keyGroup = findViewById<View>(R.id.keyGroup)
         val frame = Rect()
 
         val evaluate = Runnable {
@@ -300,23 +457,34 @@ class WebViewActivity : AppCompatActivity() {
             val imeShown = covered > base * 0.15f
             val windowHandled = byWindow > base * 0.15f
 
-            // 快捷键条：跟键盘一起出现，并贴到键盘上沿
-            if (keyBar.visibility != (if (imeShown) View.VISIBLE else View.GONE)) {
-                keyBar.visibility = if (imeShown) View.VISIBLE else View.GONE
-            }
+            // 常驻条始终在；键盘弹起时再多露出 Esc / Tab / 方向键那一组
+            val wantGroup = if (imeShown) View.VISIBLE else View.GONE
+            if (keyGroup.visibility != wantGroup) keyGroup.visibility = wantGroup
             // 键盘浮在窗口上时要自己让开；窗口被顶矮时条子本来就在键盘上方
             val barShift = if (imeShown && !windowHandled) -covered.toFloat() else 0f
             if (keyBar.translationY != barShift) keyBar.translationY = barShift
 
-            // 页面可用高度 = 键盘以上、快捷键条以上那一段
-            val barH = if (imeShown) keyBarHeightPx() else 0
+            // 常驻条的高度直接从 GeckoView 里让出来，**不是**整体平移：
+            // 平移会把 VS Code 顶部的标题栏 / 标签栏裁掉一条，常驻条天天都在，
+            // 裁掉就回不来了。缩短 View 会让 Gecko 收到 resize 自己重排
+            // （横竖屏切换走的就是同一条路，Gecko 认）。
+            val barH = keyBarHeightPx()
+            val pageH = (rootH - barH).coerceAtLeast(rootH / 2)
+            val lp = geckoView.layoutParams
+            if (lp.height != pageH) {
+                lp.height = pageH
+                geckoView.layoutParams = lp
+            }
+
+            // 页面 viewport 已经是 pageH，比例也要相对它算，否则闭环对不上
             val usable = when {
-                !imeShown -> rootH
-                windowHandled -> rootH - barH
-                else -> (base - covered) - barH
+                !imeShown -> pageH
+                windowHandled -> pageH          // 窗口真被顶矮，页面已自己重排
+                else -> pageH - covered         // 键盘浮层：整体上移被遮的高度
             }.coerceAtLeast(rootH / 5)
-            val ratio = (usable.toFloat() / rootH).coerceIn(0.2f, 1f)
-            ZoomBridge.setVisibleRatio(this, ratio)
+            val ratio = (usable.toFloat() / pageH).coerceIn(0.2f, 1f)
+            // 第二个比例恒为 1：常驻条已经由布局让出，页面只需躲键盘
+            ZoomBridge.setLayout(this, ratio, 1f)
 
             // 缩放坞会被顶到输入行正上方，键盘一弹就收起
             val want = if (imeShown) View.GONE else View.VISIBLE
@@ -340,7 +508,41 @@ class WebViewActivity : AppCompatActivity() {
         super.onConfigurationChanged(newConfig)
         // 旋转 / 分屏 / 折叠屏形态切换后窗口基准变了，重新测量
         baseWindowHeight = 0
-        ZoomBridge.setVisibleRatio(this, 1f)
+    }
+
+    /**
+     * 从后台回来时个别 ROM 会把 GeckoView 的 surface 丢掉，界面一片白。
+     * 重新挂一次 session 会重建 window，代价很小 —— 这是「切出去再回来白屏」的兜底。
+     */
+    override fun onResume() {
+        super.onResume()
+        runCatching {
+            if (geckoView.session !== session) geckoView.setSession(session)
+        }
+        baseWindowHeight = 0
+    }
+
+    private fun showMoreMenu() {
+        val items = arrayOf("重新加载页面", "缩放到 100%", "返回首页")
+        AlertDialog.Builder(this)
+            .setTitle("编辑器")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        errorBox.visibility = View.GONE
+                        autoRetryCount = 0
+                        loadProgress.visibility = View.VISIBLE
+                        session.reload()
+                    }
+                    1 -> {
+                        ZoomBridge.setFactor(this, 1f)
+                        refreshZoomLabel()
+                    }
+                    else -> finish()
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun showZoomPanel() {
@@ -433,11 +635,15 @@ class WebViewActivity : AppCompatActivity() {
     override fun onDestroy() {
         hidePanelTask?.let { geckoView.removeCallbacks(it) }
         imeWatch?.let { geckoView.removeCallbacks(it) }
-        // 退出时恢复成全高，别把比例留给下次进程复用（虽然进程内会重置）
-        ZoomBridge.setVisibleRatio(this, 1f)
+        modClearTask?.let { geckoView.removeCallbacks(it) }
         try {
+            // 只解绑，不 close：close 会让 runtime 在最后一个 session 结束后收掉
+            // 内容进程，下次再进来就是白屏。delegate 也要摘掉，别让页面事件回调到
+            // 已经销毁的 Activity。
+            session.progressDelegate = null
+            session.navigationDelegate = null
+            session.contentDelegate = null
             geckoView.releaseSession()
-            session.close()
         } catch (_: Exception) {
         }
         super.onDestroy()

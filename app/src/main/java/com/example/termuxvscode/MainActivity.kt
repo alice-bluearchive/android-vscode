@@ -153,6 +153,7 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("确定") { _, _ ->
                     ServerManager.stop()
                     stopService(Intent(this, ServerService::class.java))
+                    WebViewActivity.markStale()
                     File(filesDir, "code-server").deleteRecursively()
                     Toast.makeText(this, "环境已重置", Toast.LENGTH_SHORT).show()
                     setStatus("等待启动", 0xFFD29922.toInt())
@@ -241,6 +242,8 @@ class MainActivity : AppCompatActivity() {
         setLog("正在重启服务…")
         ServerManager.stop()
         stopService(Intent(this, ServerService::class.java))
+        // 编辑器里复用的那一屏已经连不上了，下次进去重新加载
+        WebViewActivity.markStale()
         checkPermissionsAndStart()
     }
 
