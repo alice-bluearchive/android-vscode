@@ -20,6 +20,16 @@ object ServerManager {
         private set
     var isStarting = false
         private set
+
+    /**
+     * 本次启动实际使用的工作区路径（[prepareWorkspace] 可能因为不可写而改道）。
+     *
+     * 扩展目录是 `{workspace}/.vscode-extensions`，扩展管理页要靠这个值定位，
+     * 不能自己再用偏好设置推算一遍 —— 两边一旦不一致，用户装完看不到。
+     */
+    @Volatile
+    var lastWorkspace: String? = null
+        private set
         
     var lastError: String = ""
         private set
@@ -109,6 +119,7 @@ object ServerManager {
 
                 log("4. 启动 Node 进程 (HTTP)...", onLog)
                 val finalWorkspace = prepareWorkspace(context, workspace, onLog)
+                lastWorkspace = finalWorkspace
 
                 // 内置扩展：Open VSX 装不上/下载慢的那些，打进 APK 直接铺到扩展目录。
                 // 幂等，已装过的只是几次 stat。

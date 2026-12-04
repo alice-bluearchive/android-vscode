@@ -49,6 +49,12 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/Theme.TermuxVSCode" />
         <activity
+            android:name=".ExtensionsActivity"
+            android:exported="false"
+            android:label="扩展"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.TermuxVSCode" />
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden">

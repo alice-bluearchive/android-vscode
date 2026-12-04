@@ -172,6 +172,10 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, LanguageStoreActivity::class.java))
         }
 
+        findViewById<View>(R.id.btnExtensions).setOnClickListener {
+            startActivity(Intent(this, ExtensionsActivity::class.java))
+        }
+
         findViewById<View>(R.id.btnPlugins).setOnClickListener {
             startActivity(Intent(this, PluginsActivity::class.java))
         }
