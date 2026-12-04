@@ -62,7 +62,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 8
+    private const val SCRIPT_REV = 9
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -310,13 +310,24 @@ object ZoomBridge {
       : '';
   }
 
+  // 键盘到底有没有弹出来：两个来源取更小的那个（只要有一个说收起了才算收起）。
+  function effectiveRatio() { return Math.min(ratio, vvRatio()); }
+
+  // 焦点是不是在终端里。只有终端才需要让位 —— 正常写代码时把整个界面推上去，
+  // 反而看不到上面正在编辑的那几行。
+  function terminalFocused() {
+    var ae = document.activeElement;
+    return !!(ae && ae.closest && ae.closest('.xterm'));
+  }
+
   function applyLayout() {
     var wb = wbEl();
     if (!wb) { return; }
     var ih = window.innerHeight || document.documentElement.clientHeight || 0;
     if (ih < 140) { return; }
 
-    var eff = Math.min(ratio, vvRatio());
+    // 不在终端里就当作「没有键盘」：位移归零，页面回到原位
+    var eff = terminalFocused() ? effectiveRatio() : 1;
     var shift = 0;
 
     if (eff < 0.995) {
@@ -341,6 +352,7 @@ object ZoomBridge {
   // 调试角标：键盘弹出时截一张图就能看出卡在哪一层
   //   r  = App 给的可视比例（一直是 1.00 → App 侧没测到键盘）
   //   v  = visualViewport 的第二来源
+  //   f  = 焦点是否在终端（0 时不上移）
   //   dy = 界面往上移了多少
   function badge() {
     var b = document.getElementById('__tsvh');
@@ -353,6 +365,7 @@ object ZoomBridge {
       (document.body || document.documentElement).appendChild(b);
     }
     b.textContent = 'r=' + ratio.toFixed(2) + ' v=' + vvRatio().toFixed(2) +
+      ' f=' + (terminalFocused() ? 1 : 0) +
       ' dy=' + Math.round(lastShift) + ' ih=' + window.innerHeight;
   }
 
@@ -435,7 +448,7 @@ object ZoomBridge {
       return;
     }
     lastTap = now;
-    if (ratio < 0.995) { return; }      // 键盘已经开着，正常交互
+    if (effectiveRatio() < 0.995) { return; }   // 键盘已经开着，正常交互
     setTimeout(function () {
       var ae = document.activeElement;
       if (ae && ae.closest && ae.closest('.xterm')) { try { ae.blur(); } catch (e) {} }
