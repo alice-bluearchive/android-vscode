@@ -148,6 +148,18 @@ object ExtensionInstaller {
                 tmp.copyRecursively(folder, overwrite = true)
                 tmp.deleteRecursively()
             }
+
+            // 同一个扩展的旧版本目录要清掉：内置包升级（比如语言包 1.131 → 1.148）
+            // 会铺出一个新目录，留着旧的 VS Code 会看到两份，容易用到过期的那份。
+            val prefix = "${meta.publisher}.${meta.name}-".lowercase()
+            dir.listFiles()?.forEach { old ->
+                if (old.isDirectory &&
+                    old.name.lowercase().startsWith(prefix) &&
+                    old.name != meta.folderName
+                ) {
+                    runCatching { old.deleteRecursively() }
+                }
+            }
         }
 
         return InstallResult(

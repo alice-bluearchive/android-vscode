@@ -137,7 +137,7 @@ object ServerManager {
                     export SHELL="${File(context.filesDir, "usr/bin/bash").absolutePath}"
                     export EXTENSIONS_GALLERY='${resolveGallery(context, onLog)}'
                     
-                    node ${entryJs.absolutePath} --bind-addr 0.0.0.0:8080 --auth password --disable-workspace-trust --extensions-dir "$finalWorkspace/.vscode-extensions" "$finalWorkspace"
+                    node ${entryJs.absolutePath} --bind-addr 0.0.0.0:8080 --auth password --disable-workspace-trust${uiLocaleArg(File(finalWorkspace, ".vscode-extensions"))} --extensions-dir "$finalWorkspace/.vscode-extensions" "$finalWorkspace"
                 """.trimIndent()
 
                 process = ShellRunner.runBashBackground(context, startScript)
@@ -269,6 +269,28 @@ object ServerManager {
         }
         log("扩展源：Open VSX（微软独占扩展不在此源，可自定义 files/etc/gallery.json）", onLog)
         return default
+    }
+
+    /**
+     * 界面语言参数，只在系统语言是中文、且对应语言包确实装着的时候才给。
+     *
+     * 语言包装了却不生效的根因不是包坏了，而是**没人告诉工作台用哪种语言**：
+     * VS Code 在浏览器里默认跟随 `navigator.language`，GeckoView 这里拿到的常常是 en，
+     * 于是界面一直是英文，语言包只是躺在扩展目录里。code-server 支持 `--locale`，
+     * 会在启动时把 NLS 配置定死，比让用户去命令面板点一遍「Configure Display Language」
+     * 可靠得多（那一步在 Web 版还会写浏览器 storage，换个浏览器就失效）。
+     */
+    private fun uiLocaleArg(extDir: File): String {
+        val loc = java.util.Locale.getDefault()
+        if (loc.language != "zh") return ""
+        val traditional = loc.country.equals("TW", true) ||
+            loc.country.equals("HK", true) || loc.country.equals("MO", true)
+        val pack = if (traditional) "language-pack-zh-hant" else "language-pack-zh-hans"
+        val installed = runCatching {
+            extDir.listFiles()?.any { it.name.contains(pack, ignoreCase = true) } == true
+        }.getOrDefault(false)
+        if (!installed) return ""
+        return " --locale " + if (traditional) "zh-tw" else "zh-cn"
     }
 
     /**

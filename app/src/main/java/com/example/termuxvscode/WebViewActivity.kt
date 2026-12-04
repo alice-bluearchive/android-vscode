@@ -56,6 +56,9 @@ class WebViewActivity : AppCompatActivity() {
         /** 页面用它把修饰键状态回传给 App，见 [ZoomBridge] 里的注入脚本 */
         private const val TS_MOD_PREFIX = "__tsmod:"
 
+        /** 页面用它报告「没有终端可以聚焦」 */
+        private const val TS_FOCUS_PREFIX = "__tsfocus:"
+
         @Volatile
         private var runtime: GeckoRuntime? = null
 
@@ -233,7 +236,16 @@ class WebViewActivity : AppCompatActivity() {
         // 这是唯一一条能从页面回传状态的通道，代价是标题会闪一下（脚本 150ms 后复原）。
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(s: GeckoSession, title: String?) {
-                if (title == null || !title.startsWith(TS_MOD_PREFIX)) return
+                if (title == null) return
+                if (title.startsWith(TS_FOCUS_PREFIX)) {
+                    val ok = title.removePrefix(TS_FOCUS_PREFIX).trim() == "1"
+                    runOnUiThread {
+                        if (ok) geckoView.postDelayed({ showIme() }, 80)
+                        else toast("先打开终端面板再输入")
+                    }
+                    return
+                }
+                if (!title.startsWith(TS_MOD_PREFIX)) return
                 val mask = title.removePrefix(TS_MOD_PREFIX).trim().toIntOrNull() ?: return
                 runOnUiThread { applyModMask(mask) }
             }
@@ -327,6 +339,32 @@ class WebViewActivity : AppCompatActivity() {
                 ZoomBridge.sendCommand(this, cmd)
                 geckoView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             }
+        }
+
+        // 条子上的空白处当「召回键盘」用：点一下等于双击终端，焦点回到终端、
+        // 软键盘自己弹起来。终端面板没开时页面会回 __tsfocus:0，这里提示一句。
+        val blank = View.OnClickListener { requestKeyboard() }
+        findViewById<View>(R.id.keyBar).setOnClickListener(blank)
+        findViewById<View>(R.id.keyBarInner).setOnClickListener(blank)
+    }
+
+    private fun requestKeyboard() {
+        ZoomBridge.sendCommand(this, "focus")
+        geckoView.requestFocus()
+        geckoView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
+
+    /**
+     * 兜底弹输入法。
+     *
+     * 页面里的 `focus()` 是轮询回调里执行的，不在用户手势上下文，Gecko 有时只给焦点
+     * 不弹键盘。页面回传「已聚焦」后，这里再从 App 侧要一次输入法 —— GeckoView 实现了
+     * InputConnection，这两条路任意一条成功，键盘就出来了。
+     */
+    private fun showIme() {
+        runCatching {
+            val imm = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            imm?.showSoftInput(geckoView, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
         }
     }
 

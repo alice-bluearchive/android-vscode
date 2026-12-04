@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 10
+    private const val SCRIPT_REV = 11
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -531,6 +531,26 @@ object ZoomBridge {
     var parts = name.split(' ');
     if (parts[0] === 'setmod') {         // 修饰键不要求终端已聚焦
       setMod(parts[1], parts[2] === '1');
+      return;
+    }
+    // 点快捷键条空白处 = 双击终端：把焦点交回终端，软键盘自然弹起来。
+    // 终端面板没开时没有 textarea 可聚焦，回一个信号让 App 提示一下。
+    // 回 1 表示焦点已经落在 textarea 上 —— App 收到后再补一次 showSoftInput：
+    // 轮询触发的 focus() 不在用户手势上下文里，Gecko 有时不会主动弹输入法。
+    if (parts[0] === 'focus') {
+      var ft = termTextarea();
+      var ok = false;
+      if (ft) {
+        try { ft.focus(); } catch (e) {}
+        ok = document.activeElement === ft;
+      }
+      try {
+        var keepT = document.title;
+        document.title = '__tsfocus:' + (ok ? 1 : 0);
+        setTimeout(function () {
+          if (document.title.indexOf('__tsfocus:') === 0) { document.title = keepT; }
+        }, 150);
+      } catch (e) {}
       return;
     }
 
