@@ -63,40 +63,19 @@ jobs:
 
       - name: 构建 debug APK
         run: |
+          set -x
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle.log
-
-      # 托管 runner 的日志要登录才能看，把失败尾部贴进 issue，任何有仓库读权限的
-      # 端侧（包括自动化）都能直接取到，不用再让人截图
-      - name: 失败时把构建日志贴进 issue
-        if: failure()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            let log = '';
-            for (const f of ['gradle.log']) {
-              try { log += fs.readFileSync(f, 'utf8'); } catch (e) {}
-            }
-            if (!log) log = '（没有 gradle.log）';
-            const tail = log.slice(-14000);
-            const title = `CI 构建失败 · ${context.ref}`;
-            const body = '```\n' + tail + '\n```';
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title,
-              body
-            });
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee -a ci.log
 
       - name: 整理产物与版本
         id: ver
         run: |
-          NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          set -x
+          NAME=$(sed -n 's/.*versionName *= *"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           OUT="TermuxVSCode-$NAME-debug.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$OUT"
-          ls -lh "$OUT"
+          cp app/build/outputs/apk/debug/app-debug.apk "$OUT" 2>&1 | tee -a ci.log
+          ls -lh "$OUT" 2>&1 | tee -a ci.log
           NOTES="docs/releases/$NAME.md"
           if [ -f "$NOTES" ]; then
             cp "$NOTES" RELEASE_NOTES.md
@@ -113,3 +92,21 @@ jobs:
           files: TermuxVSCode-*-debug.apk
           fail_on_unmatched_files: true
           draft: false
+
+      # 放在最后：任何前序步骤失败都会被它接住。
+      # 托管 runner 的原始日志要登录才能看，贴进 issue 后任何有仓库读权限的端都能取。
+      - name: 失败时把日志贴进 issue
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let log = '';
+            try { log = fs.readFileSync('ci.log', 'utf8'); } catch (e) {}
+            if (!log) log = '（没有 ci.log）';
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `CI 失败 · ${context.ref}`,
+              body: '```\n' + log.slice(-14000) + '\n```'
+            });
