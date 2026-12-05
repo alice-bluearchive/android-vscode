@@ -241,7 +241,7 @@ class WebViewActivity : AppCompatActivity() {
                     val ok = title.removePrefix(TS_FOCUS_PREFIX).trim() == "1"
                     runOnUiThread {
                         if (ok) geckoView.postDelayed({ showIme() }, 80)
-                        else toast("先打开终端面板再输入")
+                        else toast("先打开一个文件或终端")
                     }
                     return
                 }

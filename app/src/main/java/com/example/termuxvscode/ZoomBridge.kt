@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 11
+    private const val SCRIPT_REV = 12
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -398,6 +398,49 @@ object ZoomBridge {
     return f || document.querySelector('.xterm-helper-textarea');
   }
 
+  // 终端面板被关掉时 DOM 还留着，所以按「真正在屏幕上」来判断
+  function visibleTermTextarea() {
+    var boxes = document.querySelectorAll('.xterm');
+    for (var i = 0; i < boxes.length; i++) {
+      var r = boxes[i].getBoundingClientRect();
+      if (r.width > 40 && r.height > 20) {
+        var ta = boxes[i].querySelector('.xterm-helper-textarea');
+        if (ta) { return ta; }
+      }
+    }
+    return null;
+  }
+
+  // 编辑器的隐藏 textarea：Monaco 靠它接键盘输入，聚焦它就等于把光标放进编辑器
+  function editorTextarea() {
+    var ae = document.activeElement;
+    if (ae && ae.closest && ae.closest('.monaco-editor')) { return ae; }
+    return document.querySelector('.monaco-editor textarea.inputarea') ||
+           document.querySelector('.monaco-workbench .editor-instance textarea') ||
+           document.querySelector('.monaco-editor textarea');
+  }
+
+  // 现在焦点在哪一类控件上：终端 / 编辑器（含命令面板的输入框）/ 都没有
+  function focusKind() {
+    var ae = document.activeElement;
+    if (!ae) { return 'none'; }
+    if (ae.closest) {
+      if (ae.closest('.xterm')) { return 'terminal'; }
+      if (ae.closest('.monaco-editor') || ae.closest('.quick-input-widget')) { return 'editor'; }
+    }
+    var tag = (ae.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA') { return 'editor'; }
+    return 'none';
+  }
+
+  function codeOf(k) {
+    var u = k.toUpperCase();
+    if (u >= 'A' && u <= 'Z') { return 'Key' + u; }
+    if (k >= '0' && k <= '9') { return 'Digit' + k; }
+    if (k === ' ') { return 'Space'; }
+    return '';
+  }
+
   var KEYS = {
     esc:   ['Escape', 'Escape', 27, false],
     tab:   ['Tab', 'Tab', 9, false],
@@ -489,42 +532,100 @@ object ZoomBridge {
     return seq;
   }
 
-  // 先手：软键盘在 Gecko 上通常也会派发 keydown，key 值基本准
+  // 先手：软键盘在 Gecko 上通常也会派发 keydown，key 值基本准。
+  // 分两路走，因为终端和编辑器的期望完全不同：
+  //   · 终端 —— 把「修饰键 + 字符」翻成控制字节直接灌进去（Ctrl+C = 0x03）
+  //   · 编辑器 —— 合成一次带 ctrlKey/shiftKey 的 keydown，交给 VS Code 自己的
+  //     快捷键系统处理（Ctrl+Shift+P 打开命令面板就是这条路）
   window.addEventListener('keydown', function (ev) {
     if (!anyMod()) { return; }
-    if (!terminalFocused()) { clearMods(); return; }
+    var kind = focusKind();
     var key = ev.key || '';
-    var seq = null;
-    if (key.length === 1) {
-      seq = translate(key);
-    } else if (key === 'Tab' && mods.shift) {
-      seq = '\u001b[Z';
-    } else if (key === 'Enter' && mods.alt) {
-      seq = '\u001b\r';
+
+    if (kind === 'terminal') {
+      var seq = null;
+      if (key.length === 1) {
+        seq = translate(key);
+      } else if (key === 'Tab' && mods.shift) {
+        seq = '\u001b[Z';
+      } else if (key === 'Enter' && mods.alt) {
+        seq = '\u001b\r';
+      }
+      if (seq === null) { return; }
+      var t = termTextarea();
+      if (!t) { clearMods(); return; }
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearMods();          // 必须在 inject 之前清，否则合成出来的 input 会被自己接住
+      inject(t, seq);
+      return;
     }
-    if (seq === null) { return; }
-    var t = termTextarea();
-    if (!t) { clearMods(); return; }
-    ev.preventDefault();
-    ev.stopPropagation();
-    clearMods();            // 必须在 inject 之前清，否则合成出来的 input 会被自己接住
-    inject(t, seq);
+
+    if (kind === 'editor') {
+      if (key.length !== 1 && key !== 'Tab' && key !== 'Enter' && key !== 'Backspace') { return; }
+      var k = key.length === 1 ? (mods.shift ? key.toUpperCase() : key) : key;
+      var kc = key.length === 1
+        ? k.toUpperCase().charCodeAt(0)
+        : (key === 'Tab' ? 9 : key === 'Enter' ? 13 : 8);
+      var opt = {
+        key: k, code: key.length === 1 ? codeOf(k) : key, keyCode: kc, which: kc,
+        ctrlKey: mods.ctrl, altKey: mods.alt, shiftKey: mods.shift,
+        bubbles: true, cancelable: true
+      };
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearMods();
+      var target = document.activeElement || document.body;
+      try {
+        target.dispatchEvent(new KeyboardEvent('keydown', opt));
+        target.dispatchEvent(new KeyboardEvent('keyup', opt));
+      } catch (e) {}
+      return;
+    }
+
+    clearMods();
   }, true);
 
-  // 兜底：走 IME / 组合输入时只有 input 事件，没有可用的 keydown
+  // 兜底：走 IME / 组合输入时只有 input 事件，没有可用的 keydown。
+  // 编辑器里这条路会先把字符落进文档再触发快捷键，所以只在带 Ctrl / Alt 时走 ——
+  // 单独 Shift 在编辑器里意义不大，别为了它破坏正常输入。
   window.addEventListener('input', function (ev) {
     if (!anyMod()) { return; }
-    if (!terminalFocused()) { clearMods(); return; }
+    var kind = focusKind();
+    if (kind === 'none') { clearMods(); return; }
     var d = ev.data;
     if (!d) { return; }
-    var seq = translate(d.charAt(d.length - 1));
-    if (seq === null) { return; }
+    var ch = d.charAt(d.length - 1);
     var t = ev.target;
+
+    if (kind === 'terminal') {
+      var seq = translate(ch);
+      if (seq === null) { return; }
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearMods();
+      try { if (t) { t.value = ''; } } catch (e) {}
+      inject(t || termTextarea(), seq);
+      return;
+    }
+
+    if (!mods.ctrl && !mods.alt) { return; }
+    var k2 = mods.shift ? ch.toUpperCase() : ch;
+    var kc2 = k2.toUpperCase().charCodeAt(0);
+    var opt2 = {
+      key: k2, code: codeOf(k2), keyCode: kc2, which: kc2,
+      ctrlKey: mods.ctrl, altKey: mods.alt, shiftKey: mods.shift,
+      bubbles: true, cancelable: true
+    };
     ev.preventDefault();
     ev.stopPropagation();
     clearMods();
     try { if (t) { t.value = ''; } } catch (e) {}
-    inject(t || termTextarea(), seq);
+    var target2 = t || document.activeElement || document.body;
+    try {
+      target2.dispatchEvent(new KeyboardEvent('keydown', opt2));
+      target2.dispatchEvent(new KeyboardEvent('keyup', opt2));
+    } catch (e) {}
   }, true);
 
   function runCmd(name) {
@@ -533,16 +634,18 @@ object ZoomBridge {
       setMod(parts[1], parts[2] === '1');
       return;
     }
-    // 点快捷键条空白处 = 双击终端：把焦点交回终端，软键盘自然弹起来。
-    // 终端面板没开时没有 textarea 可聚焦，回一个信号让 App 提示一下。
-    // 回 1 表示焦点已经落在 textarea 上 —— App 收到后再补一次 showSoftInput：
+    // 点快捷键条空白处 = 把软键盘叫出来。
+    // **不是**「必须打开终端」：终端在屏幕上就进终端，否则进当前编辑器 ——
+    // 用户要的是键盘本身，编辑器里也要能敲字母（比如 Ctrl+Shift+P 打开命令面板）。
+    // 回 1 表示已经聚焦到某个可编辑控件，App 收到后再补一次 showSoftInput：
     // 轮询触发的 focus() 不在用户手势上下文里，Gecko 有时不会主动弹输入法。
     if (parts[0] === 'focus') {
-      var ft = termTextarea();
+      var ft = visibleTermTextarea() || editorTextarea();
       var ok = false;
       if (ft) {
         try { ft.focus(); } catch (e) {}
-        ok = document.activeElement === ft;
+        var ae2 = document.activeElement;
+        ok = ae2 === ft || !!(ae2 && ae2.closest && ae2.closest('.monaco-editor'));
       }
       try {
         var keepT = document.title;
