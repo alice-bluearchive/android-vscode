@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 13
+    private const val SCRIPT_REV = 14
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -443,25 +443,32 @@ object ZoomBridge {
 
   // `new KeyboardEvent(type, {keyCode: 88})` 的 keyCode 永远是 0 —— keyCode / which
   // 是 legacy 只读属性，不在 KeyboardEventInit 里，构造时被规范明确忽略。
-  // 而 VS Code 的快捷键匹配恰恰看 keyCode（Monaco 的 StandardKeyboardEvent 直接读
-  // event.keyCode），所以合成出来的 Ctrl+X / Ctrl+C 全是「空键」，一个都匹配不上。
-  // 只能用 defineProperty 在实例上遮蔽原型上的 getter，把值补回去。
+  // 而 VS Code 的快捷键匹配恰恰看 keyCode（Monaco 的 _computeKeybinding 只取它），
+  // 所以 keyCode 补不上，合成出来的按键对 VS Code 就是「空键」，一个都匹配不上。
+  //
+  // Gecko 把 keyCode 定义在实例上且不可配置，`Object.defineProperty` 会直接抛错
+  // （上一版就是这么把快捷键彻底弄哑的）。Gecko 另留了 createEvent + initKeyEvent
+  // 这个后门，能真正把 keyCode 写进去，`key` 由 keyCode 推导（88 → X，80+shift → P）。
   function makeKey(type, opt) {
-    var ev;
-    try { ev = new KeyboardEvent(type, opt); } catch (e) { return null; }
     try {
-      Object.defineProperty(ev, 'keyCode', { get: function () { return opt.keyCode; } });
-      Object.defineProperty(ev, 'which', { get: function () { return opt.keyCode; } });
-      Object.defineProperty(ev, 'charCode', { get: function () { return 0; } });
+      if (document.createEvent) {
+        var ev = document.createEvent('KeyboardEvent');
+        if (ev && typeof ev.initKeyEvent === 'function') {
+          ev.initKeyEvent(type, true, true, window,
+            !!opt.ctrlKey, !!opt.altKey, !!opt.shiftKey, !!opt.metaKey, opt.keyCode, 0);
+          return ev;
+        }
+      }
     } catch (e) {}
-    // 少数实现对实例属性的遮蔽不生效，Gecko 还有 initKeyEvent 这个后门
-    if (ev.keyCode !== opt.keyCode && typeof ev.initKeyEvent === 'function') {
-      try {
-        ev.initKeyEvent(type, true, true, window,
-          !!opt.ctrlKey, !!opt.altKey, !!opt.shiftKey, !!opt.metaKey, opt.keyCode, 0);
-      } catch (e) {}
-    }
-    return ev;
+
+    var ev2;
+    try { ev2 = new KeyboardEvent(type, opt); } catch (e) { return null; }
+    try {
+      Object.defineProperty(ev2, 'keyCode', { get: function () { return opt.keyCode; } });
+      Object.defineProperty(ev2, 'which', { get: function () { return opt.keyCode; } });
+      Object.defineProperty(ev2, 'charCode', { get: function () { return 0; } });
+    } catch (e) {}
+    return ev2;
   }
 
   var KEYS = {
@@ -691,20 +698,24 @@ object ZoomBridge {
     var ch = TEXT[name];
     if (ch !== undefined) { inject(t, ch); return; }
 
+    // 终端只吃原始字节。
+    // 2.5.4 试过让终端也走合成键盘事件，结果整条快捷键条全哑：keyCode 补上之后
+    // xterm 确实 preventDefault 了，但它对非可信事件的处理并不一致 —— 有时候
+    // 认了键却不发数据，而我们已经因为「它认了」跳过了字节兜底。
+    // 转义序列这条路在 vim / top / ssh 里都验证过，别再绕。
+    if (RAW[name] !== undefined) { inject(t, RAW[name]); return; }
+
     var k = KEYS[name];
-    var handled = false;
     if (k) {
       var opt = {
         key: k[0], code: k[1], keyCode: k[2], which: k[2],
         ctrlKey: k[3], bubbles: true, cancelable: true
       };
-      // dispatchEvent 返回 false = xterm 调了 preventDefault，说明它认这个按键
       var down = makeKey('keydown', opt);
       var up = makeKey('keyup', opt);
-      try { if (down) { handled = !t.dispatchEvent(down); } } catch (e) {}
+      try { if (down) { t.dispatchEvent(down); } } catch (e) {}
       try { if (up) { t.dispatchEvent(up); } } catch (e) {}
     }
-    if (!handled && RAW[name] !== undefined) { inject(t, RAW[name]); }
   }
 
   // ── 终端：双击才输入 ─────────────────────────────────────────────────
