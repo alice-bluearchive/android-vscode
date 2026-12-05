@@ -69,9 +69,13 @@ object ServerManager {
                 val hasContent = codeServerDir.isDirectory &&
                     (codeServerDir.listFiles()?.isNotEmpty() == true)
 
-                // 目录能用、且没有「换了内核版本」的标记，就不重新解压 ——
+                // 目录能用、且版本戳与当前内置内核一致，就不重新解压 ——
                 // 老用户升级上来目录本来就在，白解 500 MB 纯属浪费。
-                val needExtract = !hasContent || (rev.isNotEmpty() && rev != KERNEL_REV)
+                //
+                // 注意不能用 `rev.isNotEmpty() && rev != KERNEL_REV`：早期版本根本没写
+                // 版本戳，rev 为空时那种写法会永远认为"不用解压"，装了新版 APK 也一直
+                // 跑旧内核。空戳一律当作"来路不明"，重新解压一次并补写。
+                val needExtract = !hasContent || rev != KERNEL_REV
 
                 if (!needExtract) {
                     log("内核已就绪，跳过解压", onLog)

@@ -112,6 +112,9 @@ object ShellRunner {
             put("PREFIX", prefix.absolutePath)
             put("PATH", dynamicPath)
             put("TMPDIR", context.cacheDir.absolutePath)
+            // 终端类型：不设的话部分程序（less / top / git 的分页器）会按 dumb 处理，
+            // 退化成一次吐完的纯文本；code-server 自己的终端会再覆盖一遍，这里是兜底。
+            put("TERM", "xterm-256color")
             put("GIT_SSL_CAINFO", File(context.filesDir, "etc/cert.pem").absolutePath)
             put("SSL_CERT_FILE", File(context.filesDir, "etc/cert.pem").absolutePath)
 

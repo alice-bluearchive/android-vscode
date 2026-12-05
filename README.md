@@ -26,6 +26,9 @@
   （安卓软键盘没有这些键，而终端里都是刚需）
 - 点快捷键条空白处召出软键盘，终端和编辑器都行（编辑器里配合修饰键可按 `Ctrl+Shift+P`）
 - 内置 40 个 terminfo 条目，`clear` / `vim` / `top` / `less` 正常工作
+- 自带 `bash` `tar` `gzip/gunzip` `git` `find` `grep` `sed` `ps` `which` `xargs` `clear`
+- 环境自检：插件页一键跑完六项验收（bash / 软链 / terminfo / exec 权限 / 动态链接 / 环境变量），
+  报告落在 `files/env-doctor.log`
 
 **语言包（按需下载，独立于 APK）**
 - C / C++：clang 21 + lld + make + NDK sysroot，`clang++ x.cpp && ./a.out` 直接可用

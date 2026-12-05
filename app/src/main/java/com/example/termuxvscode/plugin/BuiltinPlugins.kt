@@ -1,5 +1,9 @@
 package com.example.termuxvscode.plugin
 
+import com.example.termuxvscode.EnvDoctor
+import java.io.File
+import kotlin.concurrent.thread
+
 /**
  * 随 App 发布的内置插件。
  *
@@ -7,7 +11,7 @@ package com.example.termuxvscode.plugin
  * 也是开发者写自己插件时最短的参考实现（见 docs/plugin-sdk.md）。
  */
 object BuiltinPlugins {
-    fun all(): List<HostPlugin> = listOf(ProxyPlugin(), GitConfigPlugin())
+    fun all(): List<HostPlugin> = listOf(ProxyPlugin(), GitConfigPlugin(), EnvDoctorPlugin())
 }
 
 /**
@@ -128,4 +132,48 @@ class GitConfigPlugin : HostPlugin() {
 
     /** 单引号包裹，内部单引号按 POSIX 规则转义 */
     private fun quote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+}
+
+/**
+ * 运行环境自检。
+ *
+ * 把 docs/android-linux-runtime-prompt.md 的验收清单做成按钮：手机上没有 adb，
+ * 用户遇到「命令找不到」「clear 报错」「Permission denied」时，点一下就能知道
+ * 坏在哪一层（jniLibs 释放 / 软链 / terminfo / exec 权限 / 动态链接 / 环境变量）。
+ *
+ * 结果写进 files/env-doctor.log，方便拷出来贴给开发者；同一条也不断在 logcat 里。
+ */
+class EnvDoctorPlugin : HostPlugin() {
+    override val id = "builtin.doctor"
+    override val name = "环境自检"
+    override val description = "逐项验证 bash、usr/bin 软链、terminfo、私有目录可执行、动态链接"
+    override val version = "1.0"
+
+    override fun settings(ctx: PluginContext) = listOf(
+        PluginSetting(
+            key = "run",
+            title = "运行自检",
+            summary = "约 2 秒，结果写入 files/env-doctor.log",
+            type = PluginSetting.Type.ACTION
+        )
+    )
+
+    override fun onAction(ctx: PluginContext, key: String) {
+        if (key != "run") return
+        ctx.toast("正在自检…")
+        // runShell 是阻塞的，插件自己负责切线程（SPI 的约定）
+        thread(name = "EnvDoctor") {
+            val report = runCatching { EnvDoctor.run(ctx.appContext) }.getOrElse { t ->
+                ctx.toast("自检失败：${t.message}")
+                return@thread
+            }
+            val logFile = File(ctx.appContext.filesDir, "env-doctor.log")
+            runCatching { logFile.writeText(report.toText()) }
+
+            report.checks.forEach {
+                ctx.log("${if (it.ok) "PASS" else "FAIL"} ${it.name} — ${it.detail}")
+            }
+            ctx.toast("自检 ${report.passed}/${report.total} 通过 · 报告 files/env-doctor.log")
+        }
+    }
 }
