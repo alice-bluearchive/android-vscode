@@ -91,7 +91,9 @@ class LanguageStoreActivity : AppCompatActivity() {
                 ?.filter { it.isDirectory }
                 ?.forEach { LanguageInstaller.repairPermissions(it) }
 
-            val configs = LanguageCatalog.load(this)
+            // 同一份清单里还有背景包（type=background），那是设置页的事，
+            // 这里只列真正的语言包，免得用户以为背景图能影响 PATH
+            val configs = LanguageCatalog.load(this).filter { !it.isBackground }
             runOnUiThread {
                 rows.clear()
                 configs.forEach { cfg ->

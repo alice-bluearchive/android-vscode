@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 15
+    private const val SCRIPT_REV = 16
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -131,7 +131,7 @@ object ZoomBridge {
 
             val vf = valueFile(ctx)
             if (!vf.isFile || vf.length() == 0L) {
-                vf.writeText(fmt(savedFactor(ctx)) + ";" + fmt(viewRatio) + ";" + fmt(idleRatio))
+                vf.writeText(header(ctx, savedFactor(ctx), viewRatio, idleRatio))
             }
 
             val html = workbenchHtml(ctx)
@@ -236,10 +236,30 @@ object ZoomBridge {
 
     private fun writeValue(ctx: Context, factor: Float, ratio: Float, idle: Float) {
         val sb = StringBuilder()
-        sb.append(fmt(factor)).append(';').append(fmt(ratio)).append(';').append(fmt(idle))
+        sb.append(header(ctx, factor, ratio, idle))
         synchronized(pending) { pending.forEach { sb.append('\n').append(it) } }
         runCatching { valueFile(ctx).writeText(sb.toString()) }
             .onFailure { Log.w(TAG, "写显示参数失败", it) }
+    }
+
+    /**
+     * 值文件的首行。
+     *
+     * 现在是六段：`缩放;键盘比例;常驻条比例;背景开关;遮罩浓度;图片版本`。
+     * 背景相关的三段由 [BackgroundManager] 提供 —— 页面拿到后直接重绘 CSS，
+     * 不需要刷新页面，也不会掉终端会话。
+     */
+    private fun header(ctx: Context, factor: Float, ratio: Float, idle: Float): String = buildString {
+        append(fmt(factor)).append(';').append(fmt(ratio)).append(';').append(fmt(idle))
+        append(';').append(if (BackgroundManager.isEnabled(ctx)) "1" else "0")
+        append(';').append(fmt(1f - BackgroundManager.opacity(ctx)))
+        append(';').append(BackgroundManager.imageVersion(ctx))
+    }
+
+    /** 背景图设置变更后立刻推一次，页面 0.2 秒内生效 */
+    fun pushBackground(ctx: Context) {
+        if (!isAvailable(ctx)) return
+        writeValue(ctx, savedFactor(ctx), viewRatio, idleRatio)
     }
 
     fun canZoomOut(ctx: Context): Boolean = savedFactor(ctx) > MIN_FACTOR + 0.001f
@@ -336,6 +356,46 @@ object ZoomBridge {
     return !!(ae && ae.closest && ae.closest('.xterm'));
   }
 
+  // ── 背景图 ──────────────────────────────────────────────────────────
+  // background 扩展在 Web 版跑不了（它要改 workbench 文件），但注入样式本来就是
+  // 我们这条通道的强项：一张图铺在工作台底下，编辑器内容区透明，
+  // 侧栏 / 面板 / 状态栏压一层浓度可调的遮罩，保证文字仍然看得清。
+  var bgOn = 0, bgVeil = 0.4, bgVer = 0, bgEl = null;
+
+  function bgCss() {
+    var url = base + '__tsbg.img?v=' + bgVer;
+    var veil = 'rgba(18,18,18,' + bgVeil.toFixed(2) + ')';
+    return '.monaco-workbench{background-image:url("' + url + '")!important;' +
+      'background-size:cover!important;background-position:center center!important;' +
+      'background-repeat:no-repeat!important;}' +
+      '.monaco-workbench .part.editor>.content,' +
+      '.monaco-workbench .monaco-editor,' +
+      '.monaco-workbench .monaco-editor-background,' +
+      '.monaco-workbench .monaco-editor .margin{background-color:transparent!important;}' +
+      '.monaco-workbench .part.sidebar,' +
+      '.monaco-workbench .part.activitybar,' +
+      '.monaco-workbench .part.panel,' +
+      '.monaco-workbench .part.statusbar,' +
+      '.monaco-workbench .titlebar{background-color:' + veil + '!important;}';
+  }
+
+  function applyBg() {
+    if (!bgOn) {
+      if (bgEl && bgEl.textContent) { bgEl.textContent = ''; }
+      return;
+    }
+    if (!bgEl || !bgEl.isConnected) {
+      bgEl = document.getElementById('__ts_bg');
+      if (!bgEl) {
+        bgEl = document.createElement('style');
+        bgEl.id = '__ts_bg';
+        (document.head || document.documentElement).appendChild(bgEl);
+      }
+    }
+    var css = bgCss();
+    if (bgEl.textContent !== css) { bgEl.textContent = css; }
+  }
+
   function applyLayout() {
     var wb = wbEl();
     if (!wb) { return; }
@@ -384,7 +444,7 @@ object ZoomBridge {
     b.textContent = 'r=' + ratio.toFixed(2) + ' i=' + idle.toFixed(2) +
       ' v=' + vvRatio().toFixed(2) +
       ' f=' + (terminalFocused() ? 1 : 0) +
-      ' m=' + modMask() +
+      ' m=' + modMask() + ' bg=' + bgOn +
       ' dy=' + Math.round(lastShift) + ' ih=' + window.innerHeight;
   }
 
@@ -793,6 +853,12 @@ object ZoomBridge {
         if (isFinite(r)) { ratio = Math.max(0.15, Math.min(1, r)); }
         var i2 = parseFloat(head[2]);
         if (isFinite(i2)) { idle = Math.max(0.15, Math.min(1, i2)); }
+        var b1 = parseFloat(head[3]);
+        if (isFinite(b1)) { bgOn = b1 > 0.5 ? 1 : 0; }
+        var b2 = parseFloat(head[4]);
+        if (isFinite(b2)) { bgVeil = Math.max(0, Math.min(0.95, b2)); }
+        var b3 = parseInt(head[5], 10);
+        if (isFinite(b3)) { bgVer = b3; }
 
         for (var i = 1; i < lines.length; i++) {
           var line = lines[i].trim();
@@ -806,6 +872,7 @@ object ZoomBridge {
         }
 
         applyLayout();
+        applyBg();
         badge();
       }
       setTimeout(poll, 220);            // 按键手感优先，本地请求代价可忽略
@@ -818,7 +885,7 @@ object ZoomBridge {
   }
 
   // 轮询之外再兜一层：打字时光标一直在动，350ms 复查一次（值没变就不写）
-  setInterval(function () { applyLayout(); badge(); }, 350);
+  setInterval(function () { applyLayout(); applyBg(); badge(); }, 350);
   window.addEventListener('resize', function () { setTimeout(applyLayout, 60); });
 
   function start() { setTimeout(poll, 300); }

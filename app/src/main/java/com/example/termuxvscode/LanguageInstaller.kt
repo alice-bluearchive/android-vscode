@@ -178,6 +178,19 @@ object LanguageInstaller {
     }
 
     /**
+     * 只下载、不解压。
+     *
+     * 背景包这类「非语言资源」复用同一套镜像替换与进度回调，但解压目标和安装动作
+     * 完全不同（[BackgroundManager] 只从包里取一张图），所以把下载这一步单独开放出来。
+     */
+    fun downloadOnly(
+        context: Context,
+        config: LanguageConfig,
+        onLog: (String) -> Unit,
+        onProgress: (Progress) -> Unit
+    ): File? = downloadWithMirrors(context, config, onLog, onProgress)
+
+    /**
      * 依次尝试加速源。
      * @return 下载完成的本地文件；全部失败返回 null
      */

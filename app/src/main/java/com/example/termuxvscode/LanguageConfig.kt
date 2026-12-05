@@ -20,10 +20,20 @@ data class LanguageConfig(
     val description: String,
     /** core = 随 App 内置（如 Node.js），不可删除、不可下载 */
     val isCore: Boolean,
-    val archiveType: String
+    val archiveType: String,
+    /**
+     * 资源类型：
+     *   `lang`（默认）= 语言包，解压到 langs/，影响 PATH；
+     *   `background`  = 编辑器背景包，解压出图片交给 [BackgroundManager]。
+     *
+     * 放同一份清单里是为了复用下载、镜像、断点续传那一整套，不用再写一套市场。
+     */
+    val type: String = "lang"
 ) {
     /** 是否可下载安装（core 包与空 url 视为不可下载） */
     val canDownload: Boolean get() = !isCore && downloadUrl.isNotBlank()
+
+    val isBackground: Boolean get() = type == "background"
 
     companion object {
         fun fromJson(o: JSONObject): LanguageConfig? {
@@ -37,7 +47,8 @@ data class LanguageConfig(
                 size = o.optLong("size", 0L),
                 description = o.optString("description", ""),
                 isCore = o.optBoolean("core", false),
-                archiveType = o.optString("archiveType", "tar.gz")
+                archiveType = o.optString("archiveType", "tar.gz"),
+                type = o.optString("type", "lang").ifBlank { "lang" }
             )
         }
     }

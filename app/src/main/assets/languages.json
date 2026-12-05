@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "updatedAt": "2026-11-28",
-  "note": "内置清单，同时作为远程清单的下发格式。远程依次尝试 jsDelivr、raw.githubusercontent，失败自动回退本文件。资源托管在 GitHub Release: langpack-v1（python）、langpack-c-v1（c 工具链）",
+  "note": "内置清单，同时作为远程清单的下发格式。远程依次尝试 jsDelivr、raw.githubusercontent，失败自动回退本文件。资源托管在 GitHub Release: langpack-v1（python）、langpack-c-v1（c 工具链）；背景包（type=background）放在仓库 packs/ 下，走 raw.githubusercontent + 镜像",
   "languages": [
     {
       "id": "python",
@@ -41,6 +41,17 @@
       "size": 0,
       "description": "code-server 运行必需，已随 CS.pkg 内置，不可卸载",
       "core": true,
+      "archiveType": "tar.gz"
+    },
+    {
+      "id": "bg-aurora",
+      "type": "background",
+      "name": "极光（编辑器背景）",
+      "version": "1.0",
+      "downloadUrl": "https://raw.githubusercontent.com/alice-bluearchive/android-vscode/main/packs/bg-aurora.bgpack",
+      "size": 127147,
+      "description": "深蓝到青的渐变，左上角一团光。装上后可在「插件与设置」里调浓度或随时关掉；也可以用本地图片替代",
+      "core": false,
       "archiveType": "tar.gz"
     }
   ]

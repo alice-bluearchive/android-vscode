@@ -174,6 +174,9 @@ class WebViewActivity : AppCompatActivity() {
 
         // code-server 已经解压好时才可能注入；刚注入的话首屏加载完会再刷一次
         pendingPatchReload = ZoomBridge.ensurePatched(this)
+        // 把当前的缩放 / 背景状态推一次给页面：setLayout 在比例没变时会跳过写文件，
+        // 但背景开关可能刚改过（比如在设置页换图后直接进来），不推就会读到旧值
+        ZoomBridge.pushBackground(this)
         setupZoomControls()
         setupKeyBar()
         setupModKeys()

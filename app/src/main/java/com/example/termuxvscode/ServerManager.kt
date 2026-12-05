@@ -113,6 +113,10 @@ object ServerManager {
                 log("3. 查找启动入口...", onLog)
                 // 缩放桥要在 node 起来之前写好，页面首次加载就能带脚本（幂等，重复调用无副作用）
                 ZoomBridge.ensurePatched(context)
+                // 背景图放在 code-server 的静态目录里，解压完（或用旧包重启）都要确保在
+                if (BackgroundManager.isEnabled(context)) {
+                    BackgroundManager.syncToEditor(context)
+                }
                 // 老版本装的 C 包缺 include/asm（打包时软链目录丢了），这里每次启动补齐
                 LanguageInstaller.repairArchIncludes(context)
                 val entryJs = findEntryJs(codeServerDir)
