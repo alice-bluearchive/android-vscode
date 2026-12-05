@@ -26,6 +26,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 仓库里 *.so / *.jar 走 Git LFS，不拉 LFS 拿到的是一堆指针文本，
+          # gradle-wrapper.jar 会直接报 "Invalid or corrupt jarfile"
+          lfs: true
 
       - uses: actions/setup-java@v4
         with:
@@ -63,6 +67,7 @@ jobs:
 
       - name: 构建 debug APK
         run: |
+          set -o pipefail
           set -x
           chmod +x gradlew
           ./gradlew :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee -a ci.log
@@ -70,6 +75,7 @@ jobs:
       - name: 整理产物与版本
         id: ver
         run: |
+          set -o pipefail
           set -x
           NAME=$(sed -n 's/.*versionName *= *"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
