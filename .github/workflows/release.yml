@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -35,17 +36,19 @@ jobs:
       # （android-actions/setup-android@v3 在这个环境里直接失败）
       - name: 准备 Android SDK
         run: |
+          set -x
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          echo "SDK dir: $SDK"
+          # local.properties 不在库里（本机是 E:/SDK），CI 必须补一份
+          echo "sdk.dir=$SDK" > local.properties
+          cat local.properties
           ls "$SDK" || true
-          if [ -d "$SDK/cmdline-tools/latest/bin" ]; then
-            echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-            echo "$SDK/platform-tools" >> "$GITHUB_PATH"
-            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-            "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0" > /dev/null || true
-          fi
+          export PATH="$SDK/cmdline-tools/latest/bin:$PATH"
+          sdkmanager --list_installed | head -40 || true
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          sdkmanager --list_installed | head -40 || true
 
       - name: 合并内核分卷
         run: |
@@ -61,7 +64,30 @@ jobs:
       - name: 构建 debug APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle.log
+
+      # 托管 runner 的日志要登录才能看，把失败尾部贴进 issue，任何有仓库读权限的
+      # 端侧（包括自动化）都能直接取到，不用再让人截图
+      - name: 失败时把构建日志贴进 issue
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let log = '';
+            for (const f of ['gradle.log']) {
+              try { log += fs.readFileSync(f, 'utf8'); } catch (e) {}
+            }
+            if (!log) log = '（没有 gradle.log）';
+            const tail = log.slice(-14000);
+            const title = `CI 构建失败 · ${context.ref}`;
+            const body = '```\n' + tail + '\n```';
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body
+            });
 
       - name: 整理产物与版本
         id: ver
