@@ -24,8 +24,8 @@ android {
          * 代价是不能用 MANAGE_EXTERNAL_STORAGE，共享存储改走 legacy + WRITE_EXTERNAL_STORAGE。
          */
         targetSdk = 28
-        versionCode = 33
-        versionName = "2.5.3"
+        versionCode = 34
+        versionName = "2.5.4"
 
         // 只保留 arm64-v8a：GeckoView 是体积大户，单架构可省下约 3/4 的 .so 体积
         ndk {

@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 12
+    private const val SCRIPT_REV = 13
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -441,6 +441,29 @@ object ZoomBridge {
     return '';
   }
 
+  // `new KeyboardEvent(type, {keyCode: 88})` 的 keyCode 永远是 0 —— keyCode / which
+  // 是 legacy 只读属性，不在 KeyboardEventInit 里，构造时被规范明确忽略。
+  // 而 VS Code 的快捷键匹配恰恰看 keyCode（Monaco 的 StandardKeyboardEvent 直接读
+  // event.keyCode），所以合成出来的 Ctrl+X / Ctrl+C 全是「空键」，一个都匹配不上。
+  // 只能用 defineProperty 在实例上遮蔽原型上的 getter，把值补回去。
+  function makeKey(type, opt) {
+    var ev;
+    try { ev = new KeyboardEvent(type, opt); } catch (e) { return null; }
+    try {
+      Object.defineProperty(ev, 'keyCode', { get: function () { return opt.keyCode; } });
+      Object.defineProperty(ev, 'which', { get: function () { return opt.keyCode; } });
+      Object.defineProperty(ev, 'charCode', { get: function () { return 0; } });
+    } catch (e) {}
+    // 少数实现对实例属性的遮蔽不生效，Gecko 还有 initKeyEvent 这个后门
+    if (ev.keyCode !== opt.keyCode && typeof ev.initKeyEvent === 'function') {
+      try {
+        ev.initKeyEvent(type, true, true, window,
+          !!opt.ctrlKey, !!opt.altKey, !!opt.shiftKey, !!opt.metaKey, opt.keyCode, 0);
+      } catch (e) {}
+    }
+    return ev;
+  }
+
   var KEYS = {
     esc:   ['Escape', 'Escape', 27, false],
     tab:   ['Tab', 'Tab', 9, false],
@@ -576,9 +599,11 @@ object ZoomBridge {
       ev.stopPropagation();
       clearMods();
       var target = document.activeElement || document.body;
+      var down = makeKey('keydown', opt);
+      var up = makeKey('keyup', opt);
       try {
-        target.dispatchEvent(new KeyboardEvent('keydown', opt));
-        target.dispatchEvent(new KeyboardEvent('keyup', opt));
+        if (down) { target.dispatchEvent(down); }
+        if (up) { target.dispatchEvent(up); }
       } catch (e) {}
       return;
     }
@@ -622,9 +647,11 @@ object ZoomBridge {
     clearMods();
     try { if (t) { t.value = ''; } } catch (e) {}
     var target2 = t || document.activeElement || document.body;
+    var down2 = makeKey('keydown', opt2);
+    var up2 = makeKey('keyup', opt2);
     try {
-      target2.dispatchEvent(new KeyboardEvent('keydown', opt2));
-      target2.dispatchEvent(new KeyboardEvent('keyup', opt2));
+      if (down2) { target2.dispatchEvent(down2); }
+      if (up2) { target2.dispatchEvent(up2); }
     } catch (e) {}
   }, true);
 
@@ -672,8 +699,10 @@ object ZoomBridge {
         ctrlKey: k[3], bubbles: true, cancelable: true
       };
       // dispatchEvent 返回 false = xterm 调了 preventDefault，说明它认这个按键
-      try { handled = !t.dispatchEvent(new KeyboardEvent('keydown', opt)); } catch (e) {}
-      try { t.dispatchEvent(new KeyboardEvent('keyup', opt)); } catch (e) {}
+      var down = makeKey('keydown', opt);
+      var up = makeKey('keyup', opt);
+      try { if (down) { handled = !t.dispatchEvent(down); } } catch (e) {}
+      try { if (up) { t.dispatchEvent(up); } } catch (e) {}
     }
     if (!handled && RAW[name] !== undefined) { inject(t, RAW[name]); }
   }
