@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 14
+    private const val SCRIPT_REV = 15
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -411,10 +411,15 @@ object ZoomBridge {
     return null;
   }
 
-  // 编辑器的隐藏 textarea：Monaco 靠它接键盘输入，聚焦它就等于把光标放进编辑器
+  // 编辑器的隐藏 textarea：Monaco 靠它接键盘输入，聚焦它就等于把光标放进编辑器。
+  // 命令面板 / 搜索框那种真正的 input 要优先原样返回，别把按键抢回编辑器。
   function editorTextarea() {
     var ae = document.activeElement;
-    if (ae && ae.closest && ae.closest('.monaco-editor')) { return ae; }
+    if (ae) {
+      var tag = (ae.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA') { return ae; }
+      if (ae.closest && ae.closest('.monaco-editor')) { return ae; }
+    }
     return document.querySelector('.monaco-editor textarea.inputarea') ||
            document.querySelector('.monaco-workbench .editor-instance textarea') ||
            document.querySelector('.monaco-editor textarea');
@@ -469,6 +474,27 @@ object ZoomBridge {
       Object.defineProperty(ev2, 'charCode', { get: function () { return 0; } });
     } catch (e) {}
     return ev2;
+  }
+
+  // 这次按键该送给谁：终端、编辑器，或者都没有。
+  // 触摸点 Monaco 的 canvas 时 DOM 焦点不一定落到它的 textarea 上（用户明明在
+  // 编辑区按的键，activeElement 却是 body），这时主动补一次聚焦，按编辑器处理 ——
+  // 否则「点编辑区弹出的键盘」下，快捷键条和修饰键全都判成「没有焦点」。
+  function resolveTarget() {
+    var kind = focusKind();
+    var el = null;
+    if (kind === 'terminal') { el = termTextarea() || visibleTermTextarea(); }
+    if (!el && kind === 'editor') { el = editorTextarea(); }
+    if (el) { return { kind: kind, el: el }; }
+
+    el = editorTextarea();
+    if (el) {
+      try { el.focus(); } catch (e) {}
+      return { kind: 'editor', el: el };
+    }
+    el = visibleTermTextarea();
+    if (el) { return { kind: 'terminal', el: el }; }
+    return null;
   }
 
   var KEYS = {
@@ -569,7 +595,9 @@ object ZoomBridge {
   //     快捷键系统处理（Ctrl+Shift+P 打开命令面板就是这条路）
   window.addEventListener('keydown', function (ev) {
     if (!anyMod()) { return; }
-    var kind = focusKind();
+    var r = resolveTarget();
+    if (!r) { clearMods(); return; }
+    var kind = r.kind;
     var key = ev.key || '';
 
     if (kind === 'terminal') {
@@ -605,7 +633,7 @@ object ZoomBridge {
       ev.preventDefault();
       ev.stopPropagation();
       clearMods();
-      var target = document.activeElement || document.body;
+      var target = r.el || document.activeElement || document.body;
       var down = makeKey('keydown', opt);
       var up = makeKey('keyup', opt);
       try {
@@ -623,12 +651,13 @@ object ZoomBridge {
   // 单独 Shift 在编辑器里意义不大，别为了它破坏正常输入。
   window.addEventListener('input', function (ev) {
     if (!anyMod()) { return; }
-    var kind = focusKind();
-    if (kind === 'none') { clearMods(); return; }
+    var r2 = resolveTarget();
+    if (!r2) { clearMods(); return; }
+    var kind = r2.kind;
     var d = ev.data;
     if (!d) { return; }
     var ch = d.charAt(d.length - 1);
-    var t = ev.target;
+    var t = ev.target || r2.el;
 
     if (kind === 'terminal') {
       var seq = translate(ch);
@@ -691,8 +720,10 @@ object ZoomBridge {
       return;
     }
 
-    var t = termTextarea();
-    if (!t) { return; }
+    var target = resolveTarget();
+    if (!target) { return; }
+    var t = target.el;
+    var kind = target.kind;
     try { t.focus(); } catch (e) {}
 
     var ch = TEXT[name];
@@ -703,19 +734,19 @@ object ZoomBridge {
     // xterm 确实 preventDefault 了，但它对非可信事件的处理并不一致 —— 有时候
     // 认了键却不发数据，而我们已经因为「它认了」跳过了字节兜底。
     // 转义序列这条路在 vim / top / ssh 里都验证过，别再绕。
-    if (RAW[name] !== undefined) { inject(t, RAW[name]); return; }
+    // 编辑器里不能发这些序列（ESC 会被当成字符插进文档），所以只在终端用。
+    if (kind === 'terminal' && RAW[name] !== undefined) { inject(t, RAW[name]); return; }
 
     var k = KEYS[name];
-    if (k) {
-      var opt = {
-        key: k[0], code: k[1], keyCode: k[2], which: k[2],
-        ctrlKey: k[3], bubbles: true, cancelable: true
-      };
-      var down = makeKey('keydown', opt);
-      var up = makeKey('keyup', opt);
-      try { if (down) { t.dispatchEvent(down); } } catch (e) {}
-      try { if (up) { t.dispatchEvent(up); } } catch (e) {}
-    }
+    if (!k) { return; }
+    var opt = {
+      key: k[0], code: k[1], keyCode: k[2], which: k[2],
+      ctrlKey: k[3], bubbles: true, cancelable: true
+    };
+    var down = makeKey('keydown', opt);
+    var up = makeKey('keyup', opt);
+    try { if (down) { t.dispatchEvent(down); } } catch (e) {}
+    try { if (up) { t.dispatchEvent(up); } } catch (e) {}
   }
 
   // ── 终端：双击才输入 ─────────────────────────────────────────────────
