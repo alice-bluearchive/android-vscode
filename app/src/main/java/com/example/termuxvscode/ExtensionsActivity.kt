@@ -80,6 +80,11 @@ class ExtensionsActivity : AppCompatActivity() {
                 .onFailure { toast("没有可用的文件选择器") }
         }
 
+        // 市场页：App 自己下载 vsix，绕开 Gecko 里那个没进度、易超时的下载
+        findViewById<View>(R.id.btnMarket).setOnClickListener {
+            startActivity(android.content.Intent(this, MarketActivity::class.java))
+        }
+
         // 内置扩展的目录名要先登记，列表里才能标出「内置」并禁止误删
         ExtensionInstaller.rememberBuiltins(this)
         reload()

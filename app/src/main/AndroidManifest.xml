@@ -55,12 +55,27 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/Theme.TermuxVSCode" />
         <activity
+            android:name=".MarketActivity"
+            android:exported="false"
+            android:label="扩展市场"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.TermuxVSCode" />
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 在文件管理器里点 .vsix 直接用本应用安装。
+                 .vsix 本质是 zip，各家管理器报的 MIME 以 zip 为主；
+                 真正的扩展名判断在代码里做，别的 zip 会提示「不是 .vsix」。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
             </intent-filter>
         </activity>
 

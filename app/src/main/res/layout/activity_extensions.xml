@@ -39,6 +39,20 @@
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnMarket"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:letterSpacing="0"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
+            android:text="市场"
+            android:textColor="@color/accent_bright"
+            android:textSize="13sp" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnImport"
             style="@style/Widget.MaterialComponents.Button.TextButton"
             android:layout_width="wrap_content"

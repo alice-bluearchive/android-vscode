@@ -267,8 +267,7 @@ object ExtensionInstaller {
     }
 
     /** 登记 APK 内置扩展的目录名（读一次 vsix 的 package.json，成本可忽略） */
-    fun rememberBuiltins(context: Context) {
-        val names = runCatching { context.assets.list(ASSET_DIR) }.getOrNull() ?: return
+    fun rememberBuiltins(context: Context) {        val names = runCatching { context.assets.list(ASSET_DIR) }.getOrNull() ?: return
         synchronized(builtinFolders) {
             builtinFolders.clear()
             for (n in names.filter { it.endsWith(".vsix", ignoreCase = true) }) {
@@ -310,6 +309,94 @@ object ExtensionInstaller {
     private fun isInside(parent: File, child: File): Boolean =
         runCatching { child.canonicalPath.startsWith(parent.canonicalPath + File.separator) }
             .getOrDefault(false)
+
+    // ── 预检 / 下载（扩展市场用） ──────────────────────────────────────────
+
+    /**
+     * 安装前的「体检」结果。
+     *
+     * Web 版 code-server 只跑得动带 **browser 入口** 的扩展；只有 `main`（Node 入口）
+     * 的扩展需要本地扩展宿主，装了也不会生效 —— C/C++、Pylance、C#、Remote 系列
+     * 全是这一类。市场页拿这个结果决定要不要先警告一句。
+     */
+    data class Inspect(
+        val folder: String,
+        val name: String,
+        val label: String,
+        val publisher: String,
+        val version: String,
+        val browser: String?,
+        val main: String?,
+        val kind: List<String>
+    ) {
+        val webCapable: Boolean get() = !browser.isNullOrBlank()
+    }
+
+    /** 读 vsix 里的 package.json，不解压整包 */
+    fun inspect(vsix: File): Inspect? {
+        if (!vsix.isFile) return null
+        return runCatching {
+            java.util.zip.ZipFile(vsix).use { zip ->
+                val entry = zip.getEntry("${ENTRY_PREFIX}package.json") ?: return null
+                val text = zip.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+                val o = JSONObject(stripBom(text))
+                val publisher = o.optString("publisher").ifBlank { "unknown" }
+                val name = o.optString("name").ifBlank { return null }
+                val version = o.optString("version").ifBlank { "0.0.0" }
+                val kind = o.optJSONArray("extensionKind")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it) }
+                } ?: emptyList()
+                Inspect(
+                    folder = "$publisher.$name-$version".lowercase(),
+                    name = name,
+                    label = o.optString("displayName").ifBlank { name },
+                    publisher = publisher,
+                    version = version,
+                    browser = o.optString("browser").takeIf { it.isNotBlank() },
+                    main = o.optString("main").takeIf { it.isNotBlank() },
+                    kind = kind
+                )
+            }
+        }.onFailure { Log.w(TAG, "预检 ${vsix.name} 失败", it) }.getOrNull()
+    }
+
+    /**
+     * 把 vsix 下到本地。
+     *
+     * 走 App 自己下载而不是让 Gecko 去点市场按钮：浏览器下载没有进度、超时就断，
+     * 而且失败原因看不见。这里能报进度、能重试，也能换镜像。
+     */
+    fun download(url: String, dest: File, onProgress: (Long, Long) -> Unit) {
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 60_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "TermuxVSCode")
+        }
+        try {
+            conn.connect()
+            val code = conn.responseCode
+            if (code !in 200..299) error("HTTP $code")
+            val total = conn.contentLengthLong
+            var done = 0L
+            dest.parentFile?.mkdirs()
+            conn.inputStream.use { input ->
+                dest.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        onProgress(done, total)
+                    }
+                }
+            }
+            if (done <= 0L) error("下载到的文件是空的")
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     private fun stripBom(s: String): String =
         if (s.isNotEmpty() && s[0] == '\uFEFF') s.substring(1) else s

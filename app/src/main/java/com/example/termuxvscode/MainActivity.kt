@@ -183,6 +183,54 @@ class MainActivity : AppCompatActivity() {
 
         if (ServerManager.isRunning) updateUiRunning()
         else if (!ServerManager.isStarting) checkPermissionsAndStart()
+
+        // 从文件管理器「用其他应用打开 .vsix」进来的
+        handleIncomingVsix(intent)
+    }
+
+    /**
+     * 文件管理器里点 .vsix → 选本应用 → 直接装。
+     *
+     * 只认扩展名：MIME 报的是 zip，而所有 zip 文件都会匹配到本应用，
+     * 光看类型会把普通压缩包也当扩展装。装法与扩展页导入完全一致。
+     */
+    private fun handleIncomingVsix(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        val name = runCatching {
+            contentResolver.query(
+                uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+            )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment ?: ""
+
+        if (!name.endsWith(".vsix", ignoreCase = true)) {
+            Toast.makeText(this, "这不是 .vsix 文件", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val dir = ExtensionsActivity.extensionsDir(this)
+        Toast.makeText(this, "正在安装 ${name.take(20)}…", Toast.LENGTH_LONG).show()
+        thread {
+            val result = runCatching { ExtensionInstaller.installFromUri(this, uri, dir) }
+            runOnUiThread {
+                result.onSuccess { info ->
+                    AlertDialog.Builder(this)
+                        .setTitle("已安装 ${info.label}")
+                        .setMessage(
+                            "${info.publisher} · ${info.version}\n\n" +
+                                "回到编辑器后按 Ctrl+R 重载页面，扩展才会被加载。"
+                        )
+                        .setPositiveButton("好", null)
+                        .show()
+                }.onFailure { e ->
+                    AlertDialog.Builder(this)
+                        .setTitle("安装失败")
+                        .setMessage(e.message ?: "未知错误")
+                        .setPositiveButton("好", null)
+                        .show()
+                }
+            }
+        }
     }
 
     private fun showLanguageNameDialog(uri: Uri) {
