@@ -131,13 +131,26 @@ object ServerManager {
                     )
                 }.onFailure { Log.w("ServerManager", "内置扩展安装失败", it) }
 
+                // 语言包索引：直接铺扩展目录不会触发 VS Code 的 languagepacks.json 生成，
+                // 没有索引服务端就认为没有可用语言包，界面永远回退英文。
+                // user-data-dir 显式写出来（值和 code-server 的默认一致），这样索引能落到
+                // 它真正会读的位置，不依赖 code-server 内部怎么推算路径。
+                val userDataDir = File(context.filesDir, ".local/share/code-server")
+                runCatching {
+                    LanguagePackFixer.ensure(
+                        context,
+                        File(finalWorkspace, ".vscode-extensions"),
+                        userDataDir
+                    )
+                }.onFailure { Log.w("ServerManager", "语言包索引写入失败", it) }
+
                 val startScript = """
                     cd ${codeServerDir.absolutePath}
                     export PASSWORD="$password"
                     export SHELL="${File(context.filesDir, "usr/bin/bash").absolutePath}"
                     export EXTENSIONS_GALLERY='${resolveGallery(context, onLog)}'
                     
-                    node ${entryJs.absolutePath} --bind-addr 0.0.0.0:8080 --auth password --disable-workspace-trust${uiLocaleArg(File(finalWorkspace, ".vscode-extensions"))} --extensions-dir "$finalWorkspace/.vscode-extensions" "$finalWorkspace"
+                    node ${entryJs.absolutePath} --bind-addr 0.0.0.0:8080 --auth password --disable-workspace-trust${uiLocaleArg(File(finalWorkspace, ".vscode-extensions"))} --user-data-dir "${userDataDir.absolutePath}" --extensions-dir "$finalWorkspace/.vscode-extensions" "$finalWorkspace"
                 """.trimIndent()
 
                 process = ShellRunner.runBashBackground(context, startScript)
