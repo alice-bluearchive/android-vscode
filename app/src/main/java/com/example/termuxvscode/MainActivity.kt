@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvVersion: TextView
     private lateinit var statusDot: View
     private lateinit var etPassword: TextInputEditText
+    private lateinit var swNoPassword: androidx.appcompat.widget.SwitchCompat
     private lateinit var etWorkspace: TextInputEditText
     private lateinit var btnOpen: MaterialButton
     private lateinit var btnRestart: MaterialButton
@@ -66,6 +67,7 @@ class MainActivity : AppCompatActivity() {
         tvVersion = findViewById(R.id.tvVersion)
         statusDot = findViewById(R.id.statusDot)
         etPassword = findViewById(R.id.etPassword)
+        swNoPassword = findViewById(R.id.swNoPassword)
         etWorkspace = findViewById(R.id.etWorkspace)
         btnOpen = findViewById(R.id.btnOpen)
         btnRestart = findViewById(R.id.btnRestart)
@@ -89,6 +91,15 @@ class MainActivity : AppCompatActivity() {
 
         prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         etPassword.setText(prefs.getString("pwd", "admin123"))
+        swNoPassword.isChecked = prefs.getBoolean("nopwd", false)
+        etPassword.isEnabled = !swNoPassword.isChecked
+        swNoPassword.setOnCheckedChangeListener { _, checked ->
+            etPassword.isEnabled = !checked
+            prefs.edit().putBoolean("nopwd", checked).apply()
+            if (checked) {
+                Toast.makeText(this, "重启服务后生效：局域网内将不再询问密码", Toast.LENGTH_LONG).show()
+            }
+        }
 
         // 旧版本默认把工作区放在 /storage/emulated/0/Code，那是 noexec 挂载点：
         // clang 编译正常，但产物执行时报 Permission denied 且 chmod +x 无效。
@@ -116,7 +127,9 @@ class MainActivity : AppCompatActivity() {
             if (localIp.isNotEmpty()) {
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("IP", "http://$localIp:8080"))
-                Toast.makeText(this, "链接已复制，密码是 ${etPassword.text}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this,
+                    if (swNoPassword.isChecked) "链接已复制，免密模式直接打开"
+                    else "链接已复制，密码是 ${etPassword.text}", Toast.LENGTH_LONG).show()
             }
         }
 
@@ -283,7 +296,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restartService() {
-        val pwd = etPassword.text.toString().ifBlank { "admin123" }
+        val pwd = if (swNoPassword.isChecked) "" else etPassword.text.toString().ifBlank { "admin123" }
         val ws = etWorkspace.text.toString().ifBlank { WorkspacePaths.default(this) }
         prefs.edit().putString("pwd", pwd).putString("ws", ws).apply()
 
@@ -347,7 +360,7 @@ class MainActivity : AppCompatActivity() {
     private fun startBackgroundService() {
         updateUiStarting()
         val serviceIntent = Intent(this, ServerService::class.java).apply {
-            putExtra("pwd", etPassword.text.toString())
+            putExtra("pwd", if (swNoPassword.isChecked) "" else etPassword.text.toString())
             putExtra("ws", etWorkspace.text.toString())
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)

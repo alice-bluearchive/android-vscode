@@ -152,13 +152,19 @@ object ServerManager {
                     )
                 }.onFailure { Log.w("ServerManager", "语言包索引写入失败", it) }
 
+                // 免密模式：--auth none，并且不导出 PASSWORD。
+                // 只在家用局域网 / 自己一个人用的场景合理，公网可访问时等于裸奔，
+                // 所以 UI 上那句话得写清楚。
+                val pwdLine = if (password.isBlank()) "" else "export PASSWORD=\"$password\""
+                val authArg = if (password.isBlank()) "--auth none" else "--auth password"
+
                 val startScript = """
                     cd ${codeServerDir.absolutePath}
-                    export PASSWORD="$password"
+                    $pwdLine
                     export SHELL="${File(context.filesDir, "usr/bin/bash").absolutePath}"
                     export EXTENSIONS_GALLERY='${resolveGallery(context, onLog)}'
                     
-                    node ${entryJs.absolutePath} --bind-addr 0.0.0.0:8080 --auth password --disable-workspace-trust${uiLocaleArg(File(finalWorkspace, ".vscode-extensions"))} --user-data-dir "${userDataDir.absolutePath}" --extensions-dir "$finalWorkspace/.vscode-extensions" "$finalWorkspace"
+                    node ${entryJs.absolutePath} --bind-addr 0.0.0.0:8080 $authArg --disable-workspace-trust${uiLocaleArg(File(finalWorkspace, ".vscode-extensions"))} --user-data-dir "${userDataDir.absolutePath}" --extensions-dir "$finalWorkspace/.vscode-extensions" "$finalWorkspace"
                 """.trimIndent()
 
                 process = ShellRunner.runBashBackground(context, startScript)

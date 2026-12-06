@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 22
+    private const val SCRIPT_REV = 23
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -425,22 +425,7 @@ object ZoomBridge {
   // 样式就是"写了但没生效"。这里不猜类名 —— 从 .monaco-editor 往上一直走到 body，
   // 沿途每个祖先都强制 background-color: transparent，编辑器内部那两层也单独处理，
   // 图一定透得出来。
-  var bgInlined = false, bgKey = '', bgComputed = false;
-
-  // GeckoView 对「只改了 background-image」这种情况有时候不重绘整屏 —— 尤其是
-  // 一层铺在 html/body 上、上面还压着透明工作台的时候。用一个独立的 fixed 图层
-  // 承载图片更稳：插入 DOM 节点本身就会触发一次重绘，而且它和 VS Code 的层叠无关。
-  function bgLayer() {
-    var el = document.getElementById('__ts_bg_layer');
-    if (el) { return el; }
-    el = document.createElement('div');
-    el.id = '__ts_bg_layer';
-    el.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:-1;' +
-      'pointer-events:none;background-size:cover;background-position:center center;' +
-      'background-repeat:no-repeat;';
-    (document.body || document.documentElement).appendChild(el);
-    return el;
-  }
+  var bgInlined = false, bgKey = '', bgComputed = false, bgFlushAt = 0;
 
   function applyBgInline() {
     var wb = document.querySelector('.monaco-workbench');
@@ -457,8 +442,6 @@ object ZoomBridge {
           .forEach(function (p) { el.style.removeProperty(p); });
         if (el === wb) { el.style.removeProperty('background-color'); }
       });
-      var offLayer = document.getElementById('__ts_bg_layer');
-      if (offLayer) { offLayer.style.removeProperty('background-image'); }
       var ed0 = document.querySelector('.monaco-workbench .monaco-editor');
       var n0 = ed0;
       while (n0 && n0 !== document.body) {
@@ -473,9 +456,18 @@ object ZoomBridge {
 
     var key = bgVer + '|' + bgVeil.toFixed(2);
     if (bgInlined && key === bgKey && wb.style.backgroundImage.indexOf('__tsbg') >= 0) {
-      // 只做字符串比较就返回。
-      // 这里千万别调 getComputedStyle：applyBg 跟着 220ms 的轮询跑，
-      // 每次强制同步布局，GeckoView 上会直接把界面拖到打字都没反应。
+      // 2.6.4 每次轮询都读一次 getComputedStyle，图片因此能显示 —— 那次读会顺带
+      // flush 掉待应用的样式并促发重绘。但 220 ms 一次的强制布局把输入法拖死了，
+      // 所以这里改成 1.5 秒一次：既保住重绘，又不卡输入。
+      var nowMs = Date.now();
+      if (nowMs - bgFlushAt > 1500) {
+        bgFlushAt = nowMs;
+        try {
+          var csNow = getComputedStyle(wb);
+          bgComputed = !!(csNow && csNow.backgroundImage && csNow.backgroundImage !== 'none');
+          if (!bgComputed) { bgInlined = false; }    // 被清掉了，下一轮重设
+        } catch (e) {}
+      }
       return;
     }
     bgKey = key;
@@ -494,11 +486,6 @@ object ZoomBridge {
     });
     wb.style.setProperty('background-color', 'transparent', 'important');
 
-    // 独立图层再铺一份：和 html/body 的背景互为保险，并且新插入节点一定会触发重绘
-    var layer = bgLayer();
-    layer.style.setProperty('background-image', url, 'important');
-    // 摸一次 offsetHeight 逼 Gecko 立刻重排重绘，只在设置时做，不进轮询
-    try { void wb.offsetHeight; } catch (e) {}
 
     // 编辑器到 body 的整条链路透明 —— 哪一层画了底色都挡不住图
     var ed = wb.querySelector('.monaco-editor');
