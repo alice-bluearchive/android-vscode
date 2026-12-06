@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 17
+    private const val SCRIPT_REV = 18
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -254,6 +254,8 @@ object ZoomBridge {
         append(';').append(if (BackgroundManager.isEnabled(ctx)) "1" else "0")
         append(';').append(fmt(1f - BackgroundManager.opacity(ctx)))
         append(';').append(BackgroundManager.imageVersion(ctx))
+        // 第 7 段：背景为什么没开，页面直接挂在 badge 上（n 无图 / o 关着 / s 未同步）
+        append(';').append(BackgroundManager.stateCode(ctx))
     }
 
     /** 背景图设置变更后立刻推一次，页面 0.2 秒内生效 */
@@ -362,6 +364,7 @@ object ZoomBridge {
   // 侧栏 / 面板 / 状态栏压一层浓度可调的遮罩，保证文字仍然看得清。
   var bgOn = 0, bgVeil = 0.4, bgVer = 0, bgEl = null;
   var bgImgState = 0, bgImgVer = -1;     // 0 未探测 / 1 能加载 / -1 加载失败
+  var bgCode = '';                       // n 无图 / o 关着 / s 未同步
 
   function bgCss() {
     var url = base + '__tsbg.img?v=' + bgVer;
@@ -463,7 +466,7 @@ object ZoomBridge {
     b.textContent = 'r=' + ratio.toFixed(2) + ' i=' + idle.toFixed(2) +
       ' v=' + vvRatio().toFixed(2) +
       ' f=' + (terminalFocused() ? 1 : 0) +
-      ' m=' + modMask() + ' bg=' + bgOn + (bgImgState === -1 ? 'E' : '') +
+      ' m=' + modMask() + ' bg=' + bgOn + bgCode + (bgImgState === -1 ? 'E' : '') +
       ' dy=' + Math.round(lastShift) + ' ih=' + window.innerHeight;
   }
 
@@ -878,6 +881,7 @@ object ZoomBridge {
         if (isFinite(b2)) { bgVeil = Math.max(0, Math.min(0.95, b2)); }
         var b3 = parseInt(head[5], 10);
         if (isFinite(b3)) { bgVer = b3; }
+        bgCode = (typeof head[6] === 'string') ? head[6].trim() : '';
 
         for (var i = 1; i < lines.length; i++) {
           var line = lines[i].trim();

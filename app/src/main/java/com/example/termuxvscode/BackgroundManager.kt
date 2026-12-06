@@ -133,6 +133,19 @@ object BackgroundManager {
     fun editorOutDir(ctx: Context): File =
         File(ctx.filesDir, "code-server/lib/vscode/out")
 
+    /**
+     * 给页面看的状态码，直接拼在 badge 上。
+     *
+     * 光一个 `bg=0` 分不出是「没选图」「开关关了」还是「图没同步进编辑器目录」，
+     * 排查时全靠猜。这里把三种情况编码出来：n / o / s。
+     */
+    fun stateCode(ctx: Context): String = when {
+        !hasImage(ctx) -> "n"
+        !prefs(ctx).getBoolean(K_ENABLED, false) -> "o"
+        !isSyncedToEditor(ctx) -> "s"
+        else -> ""
+    }
+
     /** 图片是否已经复制进编辑器的静态目录（没同步的话页面请求会 404） */
     fun isSyncedToEditor(ctx: Context): Boolean {
         val src = imageFile(ctx)

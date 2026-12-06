@@ -195,6 +195,9 @@ object ServerManager {
                 if (ready) {
                     log("✅ 服务已成功启动！", onLog)
                     isRunning = true
+                    // 设置页可能在服务起来之前就改过缩放/背景，服务就绪后再同步一次，
+                    // 免得页面读到的是改之前的旧值
+                    runCatching { ZoomBridge.pushBackground(context) }
                     onReady()
                 } else {
                     error("启动超时，端口未响应。请检查上方日志。", onError)
