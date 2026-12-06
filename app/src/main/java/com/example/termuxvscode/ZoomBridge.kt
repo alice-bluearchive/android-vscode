@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 20
+    private const val SCRIPT_REV = 21
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -456,9 +456,9 @@ object ZoomBridge {
 
     var key = bgVer + '|' + bgVeil.toFixed(2);
     if (bgInlined && key === bgKey && wb.style.backgroundImage.indexOf('__tsbg') >= 0) {
-      // 参数没变，但样式可能被工作台自己清掉了，顺手复核一次
-      var csNow = getComputedStyle(wb);
-      bgComputed = !!(csNow && csNow.backgroundImage && csNow.backgroundImage !== 'none');
+      // 只做字符串比较就返回。
+      // 这里千万别调 getComputedStyle：applyBg 跟着 220ms 的轮询跑，
+      // 每次强制同步布局，GeckoView 上会直接把界面拖到打字都没反应。
       return;
     }
     bgKey = key;
