@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 21
+    private const val SCRIPT_REV = 22
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -427,6 +427,21 @@ object ZoomBridge {
   // 图一定透得出来。
   var bgInlined = false, bgKey = '', bgComputed = false;
 
+  // GeckoView 对「只改了 background-image」这种情况有时候不重绘整屏 —— 尤其是
+  // 一层铺在 html/body 上、上面还压着透明工作台的时候。用一个独立的 fixed 图层
+  // 承载图片更稳：插入 DOM 节点本身就会触发一次重绘，而且它和 VS Code 的层叠无关。
+  function bgLayer() {
+    var el = document.getElementById('__ts_bg_layer');
+    if (el) { return el; }
+    el = document.createElement('div');
+    el.id = '__ts_bg_layer';
+    el.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:-1;' +
+      'pointer-events:none;background-size:cover;background-position:center center;' +
+      'background-repeat:no-repeat;';
+    (document.body || document.documentElement).appendChild(el);
+    return el;
+  }
+
   function applyBgInline() {
     var wb = document.querySelector('.monaco-workbench');
     if (!wb) { return; }
@@ -442,6 +457,8 @@ object ZoomBridge {
           .forEach(function (p) { el.style.removeProperty(p); });
         if (el === wb) { el.style.removeProperty('background-color'); }
       });
+      var offLayer = document.getElementById('__ts_bg_layer');
+      if (offLayer) { offLayer.style.removeProperty('background-image'); }
       var ed0 = document.querySelector('.monaco-workbench .monaco-editor');
       var n0 = ed0;
       while (n0 && n0 !== document.body) {
@@ -476,6 +493,12 @@ object ZoomBridge {
       el.style.setProperty('background-repeat', 'no-repeat', 'important');
     });
     wb.style.setProperty('background-color', 'transparent', 'important');
+
+    // 独立图层再铺一份：和 html/body 的背景互为保险，并且新插入节点一定会触发重绘
+    var layer = bgLayer();
+    layer.style.setProperty('background-image', url, 'important');
+    // 摸一次 offsetHeight 逼 Gecko 立刻重排重绘，只在设置时做，不进轮询
+    try { void wb.offsetHeight; } catch (e) {}
 
     // 编辑器到 body 的整条链路透明 —— 哪一层画了底色都挡不住图
     var ed = wb.querySelector('.monaco-editor');
