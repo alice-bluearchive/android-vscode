@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 19
+    private const val SCRIPT_REV = 20
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -425,16 +425,23 @@ object ZoomBridge {
   // 样式就是"写了但没生效"。这里不猜类名 —— 从 .monaco-editor 往上一直走到 body，
   // 沿途每个祖先都强制 background-color: transparent，编辑器内部那两层也单独处理，
   // 图一定透得出来。
-  var bgInlined = false, bgKey = '';
+  var bgInlined = false, bgKey = '', bgComputed = false;
 
   function applyBgInline() {
     var wb = document.querySelector('.monaco-workbench');
     if (!wb) { return; }
+    var html = document.documentElement;
+    var body = document.body;
+    var targets = [html, body, wb];
 
     if (!bgOn) {
       if (!bgInlined) { return; }
-      ['background-image', 'background-size', 'background-position', 'background-repeat']
-        .forEach(function (p) { wb.style.removeProperty(p); });
+      targets.forEach(function (el) {
+        if (!el) { return; }
+        ['background-image', 'background-size', 'background-position', 'background-repeat']
+          .forEach(function (p) { el.style.removeProperty(p); });
+        if (el === wb) { el.style.removeProperty('background-color'); }
+      });
       var ed0 = document.querySelector('.monaco-workbench .monaco-editor');
       var n0 = ed0;
       while (n0 && n0 !== document.body) {
@@ -443,22 +450,32 @@ object ZoomBridge {
       }
       bgInlined = false;
       bgKey = '';
+      bgComputed = false;
       return;
     }
 
     var key = bgVer + '|' + bgVeil.toFixed(2);
     if (bgInlined && key === bgKey && wb.style.backgroundImage.indexOf('__tsbg') >= 0) {
-      return;                       // 已经设过、参数没变、也没被清掉
+      // 参数没变，但样式可能被工作台自己清掉了，顺手复核一次
+      var csNow = getComputedStyle(wb);
+      bgComputed = !!(csNow && csNow.backgroundImage && csNow.backgroundImage !== 'none');
+      return;
     }
     bgKey = key;
 
     var url = 'url("' + base + '__tsbg.img?v=' + bgVer + '")';
     var veil = 'rgba(18,18,18,' + bgVeil.toFixed(2) + ')';
 
-    wb.style.setProperty('background-image', url, 'important');
-    wb.style.setProperty('background-size', 'cover', 'important');
-    wb.style.setProperty('background-position', 'center center', 'important');
-    wb.style.setProperty('background-repeat', 'no-repeat', 'important');
+    // 三处一起铺：html / body / 工作台。任何一层被别的层挡住，另外两层还能透出来；
+    // 工作台自己设成透明，否则它那块不透明底色会把下面两层的图全挡掉
+    targets.forEach(function (el) {
+      if (!el) { return; }
+      el.style.setProperty('background-image', url, 'important');
+      el.style.setProperty('background-size', 'cover', 'important');
+      el.style.setProperty('background-position', 'center center', 'important');
+      el.style.setProperty('background-repeat', 'no-repeat', 'important');
+    });
+    wb.style.setProperty('background-color', 'transparent', 'important');
 
     // 编辑器到 body 的整条链路透明 —— 哪一层画了底色都挡不住图
     var ed = wb.querySelector('.monaco-editor');
@@ -487,6 +504,10 @@ object ZoomBridge {
         var el = wb.querySelector(sel);
         if (el) { el.style.setProperty('background-color', veil, 'important'); }
       });
+
+    bgComputed = false;
+    var cs = getComputedStyle(wb);
+    bgComputed = !!(cs && cs.backgroundImage && cs.backgroundImage !== 'none');
 
     bgInlined = true;
   }
@@ -539,7 +560,7 @@ object ZoomBridge {
     b.textContent = 'r=' + ratio.toFixed(2) + ' i=' + idle.toFixed(2) +
       ' v=' + vvRatio().toFixed(2) +
       ' f=' + (terminalFocused() ? 1 : 0) +
-      ' m=' + modMask() + ' bg=' + bgOn + bgCode + (bgInlined ? 'i' : '') + (bgImgState === -1 ? 'E' : '') +
+      ' m=' + modMask() + ' bg=' + bgOn + bgCode + (bgInlined ? 'i' : '') + (bgComputed ? '' : 'N') + (bgImgState === -1 ? 'E' : '') +
       ' dy=' + Math.round(lastShift) + ' ih=' + window.innerHeight;
   }
 
