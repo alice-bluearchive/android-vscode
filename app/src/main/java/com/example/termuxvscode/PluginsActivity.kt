@@ -115,8 +115,13 @@ class PluginsActivity : AppCompatActivity() {
             sw.isChecked = BackgroundManager.isEnabled(this)
             tv.text = when {
                 !has -> "没设置图片。点「选择图片」，或用「下载背景包」"
-                BackgroundManager.isEnabled(this) ->
-                    "已启用 · ${BackgroundManager.packName(this).ifBlank { "本地图片" }}"
+                BackgroundManager.isEnabled(this) -> buildString {
+                    append("已启用 · ")
+                    append(BackgroundManager.packName(this@PluginsActivity).ifBlank { "本地图片" })
+                    if (!BackgroundManager.isSyncedToEditor(this@PluginsActivity)) {
+                        append("　·　图片还没进编辑器目录，回首页启动一次服务")
+                    }
+                }
                 else -> "已设置图片，当前关闭"
             }
         }

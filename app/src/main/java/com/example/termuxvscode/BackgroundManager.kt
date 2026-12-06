@@ -133,6 +133,13 @@ object BackgroundManager {
     fun editorOutDir(ctx: Context): File =
         File(ctx.filesDir, "code-server/lib/vscode/out")
 
+    /** 图片是否已经复制进编辑器的静态目录（没同步的话页面请求会 404） */
+    fun isSyncedToEditor(ctx: Context): Boolean {
+        val src = imageFile(ctx)
+        val dest = File(editorOutDir(ctx), EDITOR_FILE)
+        return src.isFile && dest.isFile && dest.length() == src.length() && dest.length() > 0L
+    }
+
     /** 把当前图片复制进编辑器的静态目录；code-server 还没解压时静默跳过 */
     fun syncToEditor(ctx: Context): Boolean {
         val out = editorOutDir(ctx)

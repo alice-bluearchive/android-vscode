@@ -65,7 +65,7 @@ object ZoomBridge {
      *
      * 带 ?v=N 就换了个 URL，缓存失效。
      */
-    private const val SCRIPT_REV = 16
+    private const val SCRIPT_REV = 17
 
     private const val PREFS = "zoom_bridge"
     private const val KEY_FACTOR = "factor"
@@ -361,14 +361,20 @@ object ZoomBridge {
   // 我们这条通道的强项：一张图铺在工作台底下，编辑器内容区透明，
   // 侧栏 / 面板 / 状态栏压一层浓度可调的遮罩，保证文字仍然看得清。
   var bgOn = 0, bgVeil = 0.4, bgVer = 0, bgEl = null;
+  var bgImgState = 0, bgImgVer = -1;     // 0 未探测 / 1 能加载 / -1 加载失败
 
   function bgCss() {
     var url = base + '__tsbg.img?v=' + bgVer;
     var veil = 'rgba(18,18,18,' + bgVeil.toFixed(2) + ')';
     return '.monaco-workbench{background-image:url("' + url + '")!important;' +
       'background-size:cover!important;background-position:center center!important;' +
-      'background-repeat:no-repeat!important;}' +
+      'background-repeat:no-repeat!important;background-attachment:fixed!important;}' +
+      // 编辑器这一条链路全都要透明：VS Code 1.9x 把底色画在 editor-group-container 上，
+      // 只放开 monaco-editor 是看不到图的
+      '.monaco-workbench .part.editor,' +
       '.monaco-workbench .part.editor>.content,' +
+      '.monaco-workbench .editor-group-container,' +
+      '.monaco-workbench .editor-container,' +
       '.monaco-workbench .monaco-editor,' +
       '.monaco-workbench .monaco-editor-background,' +
       '.monaco-workbench .monaco-editor .margin{background-color:transparent!important;}' +
@@ -379,11 +385,24 @@ object ZoomBridge {
       '.monaco-workbench .titlebar{background-color:' + veil + '!important;}';
   }
 
+  // 图片到底能不能加载，光看 CSS 是看不出来的（404 时样式生效但画面没变化），
+  // 用一张 Image 探一次，结果挂到 badge 上，排查时一眼能分清是图没送到还是样式没覆盖
+  function probeBg(url) {
+    if (bgImgVer === bgVer && bgImgState !== 0) { return; }
+    bgImgVer = bgVer;
+    bgImgState = 0;
+    var im = new Image();
+    im.onload = function () { bgImgState = 1; };
+    im.onerror = function () { bgImgState = -1; };
+    im.src = url;
+  }
+
   function applyBg() {
     if (!bgOn) {
       if (bgEl && bgEl.textContent) { bgEl.textContent = ''; }
       return;
     }
+    probeBg(base + '__tsbg.img?v=' + bgVer);
     if (!bgEl || !bgEl.isConnected) {
       bgEl = document.getElementById('__ts_bg');
       if (!bgEl) {
@@ -444,7 +463,7 @@ object ZoomBridge {
     b.textContent = 'r=' + ratio.toFixed(2) + ' i=' + idle.toFixed(2) +
       ' v=' + vvRatio().toFixed(2) +
       ' f=' + (terminalFocused() ? 1 : 0) +
-      ' m=' + modMask() + ' bg=' + bgOn +
+      ' m=' + modMask() + ' bg=' + bgOn + (bgImgState === -1 ? 'E' : '') +
       ' dy=' + Math.round(lastShift) + ' ih=' + window.innerHeight;
   }
 
