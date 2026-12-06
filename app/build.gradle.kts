@@ -24,12 +24,32 @@ android {
          * 代价是不能用 MANAGE_EXTERNAL_STORAGE，共享存储改走 legacy + WRITE_EXTERNAL_STORAGE。
          */
         targetSdk = 28
-        versionCode = 40
-        versionName = "2.6.0"
+        versionCode = 41
+        versionName = "2.6.1"
 
         // 只保留 arm64-v8a：GeckoView 是体积大户，单架构可省下约 3/4 的 .so 体积
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            // 固定的 debug 密钥。
+            //
+            // 托管 runner 每次都是干净环境，AGP 会自动生成一个新的 ~/.android/debug.keystore，
+            // 于是**每次云端构建的签名都不一样** —— 用户从 v2.5.9 升到 v2.6.0 会撞
+            // INSTALL_FAILED_UPDATE_INCOMPATIBLE，只能先卸载，files/ 里那 500 MB 环境白解压一遍。
+            //
+            // 这里把密钥放进仓库（密码就是公开的 android，仅供调试分发），本地与 CI 用同一个，
+            // 覆盖安装才连得上。正式发布请另配 release keystore。
+            val ks = rootProject.file("keystore/debug.jks")
+            if (ks.isFile) {
+                storeFile = ks
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
     }
 
