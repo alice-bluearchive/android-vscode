@@ -96,8 +96,17 @@ class MainActivity : AppCompatActivity() {
         swNoPassword.setOnCheckedChangeListener { _, checked ->
             etPassword.isEnabled = !checked
             prefs.edit().putBoolean("nopwd", checked).apply()
-            if (checked) {
-                Toast.makeText(this, "重启服务后生效：局域网内将不再询问密码", Toast.LENGTH_LONG).show()
+            // 免密是启动参数决定的，不重启服务等于没改 —— 直接问一句，别让用户以为按钮坏了
+            if (ServerManager.isRunning || ServerManager.isStarting) {
+                AlertDialog.Builder(this)
+                    .setTitle(if (checked) "关闭密码验证？" else "恢复密码验证？")
+                    .setMessage(
+                        if (checked) "重启服务后，同一局域网内任何人打开 http://IP:8080 都能直接进入，无需密码。\n\n现在重启吗？"
+                        else "重启服务后需要密码登录。\n\n现在重启吗？"
+                    )
+                    .setNegativeButton("稍后", null)
+                    .setPositiveButton("现在重启") { _, _ -> restartService() }
+                    .show()
             }
         }
 

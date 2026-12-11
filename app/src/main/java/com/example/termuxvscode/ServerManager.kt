@@ -167,6 +167,11 @@ object ServerManager {
                     node ${entryJs.absolutePath} --bind-addr 0.0.0.0:8080 $authArg --disable-workspace-trust${uiLocaleArg(File(finalWorkspace, ".vscode-extensions"))} --user-data-dir "${userDataDir.absolutePath}" --extensions-dir "$finalWorkspace/.vscode-extensions" "$finalWorkspace"
                 """.trimIndent()
 
+                log(
+                    if (password.isBlank()) "认证：已关闭（--auth none，局域网内无需密码）"
+                    else "认证：密码模式",
+                    onLog
+                )
                 process = ShellRunner.runBashBackground(context, startScript)
 
                 // 增加：实时读取 node 的输出日志（解决如果你不读，它卡在缓冲区导致超时的问题）
