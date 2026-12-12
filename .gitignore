@@ -16,3 +16,7 @@ __pycache__/
 
 # 内核包（125 MB，不入库；本地构建时从 Release 下载或从 tar.gz 重新压）
 app/src/main/assets/CS.pkg.xz
+
+# WorkBuddy 项目数据（工具目录，不入库）
+.workbuddy/
+.kotlin/
