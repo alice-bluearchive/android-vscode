@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnReset: MaterialButton
     private lateinit var btnLangStore: View
     private lateinit var btnMarket: View
+    private lateinit var tvDesktopHint: TextView
     private lateinit var logScroll: ScrollView
 
     private var localIp = ""
@@ -74,6 +75,7 @@ class MainActivity : AppCompatActivity() {
         btnReset = findViewById(R.id.btnReset)
         btnLangStore = findViewById(R.id.btnLangStore)
         btnMarket = findViewById(R.id.btnMarket)
+        tvDesktopHint = findViewById(R.id.tvDesktopHint)
         logScroll = findViewById(R.id.logScroll)
 
         tvVersion.text = runCatching {
@@ -199,6 +201,46 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, ExtensionsActivity::class.java))
         }
 
+        findViewById<View>(R.id.btnDesktop).setOnClickListener {
+            when {
+                !DesktopManager.isRootfsReady(this) || !DesktopManager.isProotReady(this) -> {
+                    AlertDialog.Builder(this)
+                        .setTitle("还没有 Linux 容器")
+                        .setMessage(
+                            "桌面模式在 proot 里跑一个精简 Ubuntu，里面装的是微软官方 deb 的桌面版 code，" +
+                                "通过 VNC 显示。\n\n需要一个 rootfs 压缩包（tar.xz / tar.gz，解压后约 650 MB），" +
+                                "打包方法见 README「桌面模式」一节。\n\n现在去选文件？"
+                        )
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("导入 rootfs") { _, _ ->
+                            runCatching { pickRootfs.launch(arrayOf("*/*")) }
+                                .onFailure { Toast.makeText(this, "没有可用的文件选择器", Toast.LENGTH_SHORT).show() }
+                        }
+                        .show()
+                }
+                DesktopManager.isRunning() -> openDesktop()
+                else -> {
+                    Toast.makeText(this, "正在启动容器（首次约 20–40 秒）…", Toast.LENGTH_LONG).show()
+                    thread {
+                        val ok = DesktopManager.start(this)
+                        if (ok) Thread.sleep(4000)
+                        runOnUiThread {
+                            if (ok) {
+                                updateDesktopHint()
+                                openDesktop()
+                            } else {
+                                AlertDialog.Builder(this)
+                                    .setTitle("启动失败")
+                                    .setMessage("看首页运行日志里 proot 的报错。常见原因：rootfs 不完整，或里面没装 tigervnc / websockify / code。")
+                                    .setPositiveButton("好", null)
+                                    .show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         findViewById<View>(R.id.btnPlugins).setOnClickListener {
             startActivity(Intent(this, PluginsActivity::class.java))
         }
@@ -302,6 +344,47 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    private val pickRootfs = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@registerForActivityResult
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("正在导入 rootfs")
+            .setMessage("准备…")
+            .setCancelable(false)
+            .create()
+        dlg.show()
+        thread {
+            val ok = DesktopManager.installRootfs(this, uri) { msg ->
+                runOnUiThread { runCatching { dlg.setMessage(msg) } }
+            }
+            runOnUiThread {
+                dlg.dismiss()
+                if (ok) {
+                    Toast.makeText(this, "rootfs 已导入", Toast.LENGTH_SHORT).show()
+                    updateDesktopHint()
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("导入失败")
+                        .setMessage("确认它是 rootfs 根目录的 tar.xz / tar.gz —— 包里直接是 bin、usr、etc，不能再套一层目录。")
+                        .setPositiveButton("好", null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun openDesktop() {
+        startActivity(Intent(this, DesktopActivity::class.java))
+    }
+
+    private fun updateDesktopHint() {
+        tvDesktopHint.text = when {
+            !DesktopManager.isProotReady(this) -> "proot 未部署（首次启动自动展开）"
+            !DesktopManager.isRootfsReady(this) -> "未导入 rootfs · 点这里导入"
+            DesktopManager.isRunning() -> "容器运行中 · 点击打开桌面"
+            else -> "已就绪 · 点击启动容器"
+        }
     }
 
     private fun restartService() {
@@ -439,6 +522,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         promptRestartIfLangsChanged()
+        runCatching { updateDesktopHint() }
     }
 
     /** 语言包市场里装 / 卸过包 → 提示重启，否则新的 PATH 进不了终端 */

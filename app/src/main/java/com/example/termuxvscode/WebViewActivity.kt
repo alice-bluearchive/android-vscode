@@ -76,7 +76,7 @@ class WebViewActivity : AppCompatActivity() {
         private var lastVisitedUri: String? = null
 
         /** 进程级单例：GeckoRuntime 极重，重复 create 会显著拖慢启动 */
-        private fun obtainRuntime(context: Context): GeckoRuntime {
+        internal fun obtainRuntime(context: Context): GeckoRuntime {
             runtime?.let { return it }
             synchronized(WebViewActivity::class.java) {
                 runtime?.let { return it }

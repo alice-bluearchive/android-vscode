@@ -66,6 +66,18 @@
   —— 不依赖 `background` 扩展，那东西在 Web 版跑不了
 - **背景包**：`tar.gz` 格式（`.bgpack`），和语言包共用一条下载通道，也能自己做（见下文）
 
+### 桌面模式（实验）
+
+在 proot 里跑精简 Ubuntu，里面是**微软官方 deb 的桌面版 code**（Electron），
+画面经 Xvnc → noVNC 交给 GeckoView。不带桌面环境，省 400 MB。
+
+- proot 随 App 带（386 KB），rootfs 自己导入（解压约 650 MB）
+- 配置/扩展落在 Android 侧，重导 rootfs 不丢
+- Electron 以 `--no-sandbox --disable-gpu` 运行
+- **VNC 有 100–300 ms 延迟**；Android 12+ 可能触发 phantom 进程限制
+
+准备 rootfs 的方法见 [2.7.0 发布说明](./docs/releases/2.7.0.md)。
+
 ### 网络与安全
 
 - 局域网访问：`http://<手机IP>:8080`

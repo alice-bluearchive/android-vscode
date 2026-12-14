@@ -55,6 +55,12 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/Theme.TermuxVSCode" />
         <activity
+            android:name=".DesktopActivity"
+            android:exported="false"
+            android:label="Linux 桌面"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.TermuxVSCode" />
+        <activity
             android:name=".MarketActivity"
             android:exported="false"
             android:label="扩展市场"
