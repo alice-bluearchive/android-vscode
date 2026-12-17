@@ -1,98 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 基础权限 -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    
-    <!-- 存储权限
-         targetSdk 固定 28（见 build.gradle.kts 说明），因此走 legacy 存储模型：
-         只要拿到 READ/WRITE_EXTERNAL_STORAGE 就能读写 /sdcard 任意路径。
-         注意不能加 android:maxSdkVersion，否则 Android 13+ 上这两个权限不会声明，
-         工作区 /storage/emulated/0/Code 会变成只读。
-         MANAGE_EXTERNAL_STORAGE 只对 targetSdk>=30 生效，对本应用无意义，故不声明。 -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
 
-    <!-- 前台服务与通知权限 -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application
+        android:allowBackup="false"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:label="TermuxVSCode"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar">
 
-<application
-    android:allowBackup="false"
-    android:extractNativeLibs="true"
-    android:icon="@mipmap/ic_launcher"
-    android:roundIcon="@mipmap/ic_launcher_round"
-    android:label="@string/app_name"
-    android:supportsRtl="true"
-    android:usesCleartextTraffic="true"
-    android:networkSecurityConfig="@xml/network_security_config"
-    android:theme="@style/Theme.TermuxVSCode">
-<activity
-    android:name=".WebViewActivity"
-    android:exported="false"
-    android:hardwareAccelerated="true"
-    android:windowSoftInputMode="adjustResize"
-    android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
-    android:theme="@style/Theme.TermuxVSCode" />
-        <activity
-            android:name=".LanguageStoreActivity"
-            android:exported="false"
-            android:label="语言包市场"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@style/Theme.TermuxVSCode" />
-        <activity
-            android:name=".PluginsActivity"
-            android:exported="false"
-            android:label="插件与设置"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@style/Theme.TermuxVSCode" />
-        <activity
-            android:name=".ExtensionsActivity"
-            android:exported="false"
-            android:label="扩展"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@style/Theme.TermuxVSCode" />
-        <activity
-            android:name=".DesktopActivity"
-            android:exported="false"
-            android:label="Linux 桌面"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@style/Theme.TermuxVSCode" />
-        <activity
-            android:name=".MarketActivity"
-            android:exported="false"
-            android:label="扩展市场"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@style/Theme.TermuxVSCode" />
         <activity
             android:name=".MainActivity"
-            android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- 在文件管理器里点 .vsix 直接用本应用安装。
-                 .vsix 本质是 zip，各家管理器报的 MIME 以 zip 为主；
-                 真正的扩展名判断在代码里做，别的 zip 会提示「不是 .vsix」。 -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="application/zip" />
-                <data android:mimeType="application/x-zip-compressed" />
-            </intent-filter>
         </activity>
 
-        <!-- 声明前台服务 -->
-        <service
-            android:name=".ServerService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Running local code-server environment" />
-        </service>
+        <activity
+            android:name=".DesktopActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false" />
     </application>
 </manifest>
